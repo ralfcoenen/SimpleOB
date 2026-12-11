@@ -29,6 +29,10 @@ from simpleob.domain.person_account import PersonAccount
 from simpleob.services.fiscal_year_workspace import FiscalYearWorkspace
 from simpleob.services.pdf_reporting_service import PdfReportingService
 from simpleob.ui_qt.person_account_reports_widget import PersonAccountReportsWidget
+from simpleob.ui_qt.table_sorting import (
+    SortValueTableWidgetItem,
+    TableSortController,
+)
 
 
 class ReportsWidget(QWidget):
@@ -267,7 +271,9 @@ class ReportsWidget(QWidget):
             len(report.rows)
         )
 
-        for row_index, row in enumerate(report.rows):
+        for row_index, row in enumerate(
+            sorted(report.rows, key=lambda report_row: int(report_row.account_number))
+        ):
             values = (
                 row.account_number,
                 self._account_names.get(
@@ -364,13 +370,23 @@ class ReportsWidget(QWidget):
         filter_layout.addStretch()
         layout.addLayout(filter_layout)
 
-        account_label = QLabel(
-            "Konten auswählen:"
-        )
+        account_selection_layout = QHBoxLayout()
+        account_label = QLabel("Konten auswählen:")
         account_label.setStyleSheet(
             "font-weight: bold;"
         )
-        layout.addWidget(account_label)
+        account_selection_layout.addWidget(account_label)
+        self._account_activity_reset_button = QPushButton(
+            "Auswahl zurücksetzen"
+        )
+        self._account_activity_reset_button.clicked.connect(
+            self._reset_account_activity_selection
+        )
+        account_selection_layout.addWidget(
+            self._account_activity_reset_button
+        )
+        account_selection_layout.addStretch()
+        layout.addLayout(account_selection_layout)
 
         self._account_activity_account_list = QListWidget()
         self._account_activity_account_list.setMaximumHeight(180)
@@ -454,6 +470,14 @@ class ReportsWidget(QWidget):
 
         return tuple(account_numbers)
 
+    def _reset_account_activity_selection(self) -> None:
+        """Wählt in der Kontenauswertung kein Konto mehr aus."""
+
+        for index in range(self._account_activity_account_list.count()):
+            self._account_activity_account_list.item(index).setCheckState(
+                Qt.CheckState.Unchecked
+            )
+
     def _refresh_account_activity(self) -> None:
         """Aktualisiert die gefilterte Kontenauswertung."""
 
@@ -470,15 +494,23 @@ class ReportsWidget(QWidget):
                 self._selected_account_activity_numbers()
             )
 
-            if not account_numbers:
-                raise ValueError(
-                    "Bitte wählen Sie mindestens ein Konto aus."
-                )
-
             include_opening_balance = (
                 self._account_activity_mode.currentText()
                 == "Kontoverlauf"
             )
+
+            if not account_numbers:
+                self._current_account_activity_reports = ()
+                self._current_account_activity_start_date = start_date
+                self._current_account_activity_end_date = end_date
+                self._current_account_activity_include_opening_balance = (
+                    include_opening_balance
+                )
+                self._account_activity_start_date.set_date(start_date)
+                self._account_activity_end_date.set_date(end_date)
+                self._account_activity_table.setRowCount(0)
+                self._account_activity_balance_label.clear()
+                return
 
             statements = tuple(
                 self._workspace.build_account_activity_report(
@@ -631,6 +663,10 @@ class ReportsWidget(QWidget):
             QTableWidget.EditTrigger.NoEditTriggers
         )
         self._journal_table.setAlternatingRowColors(True)
+        self._journal_sort_controller = TableSortController(
+            self._journal_table,
+            columns=(1, 4),
+        )
         layout.addWidget(self._journal_table)
 
     def _refresh_journal(self) -> None:
@@ -681,13 +717,26 @@ class ReportsWidget(QWidget):
             )
 
             for column, value in enumerate(values):
+                item = (
+                    SortValueTableWidgetItem(
+                        str(value),
+                        sort_value=(
+                            line.booking_date
+                            if column == 1
+                            else int(line.account_number)
+                        ),
+                    )
+                    if column in (1, 4)
+                    else QTableWidgetItem(str(value))
+                )
                 self._journal_table.setItem(
                     row_index,
                     column,
-                    QTableWidgetItem(str(value)),
+                    item,
                 )
 
         self._journal_table.resizeColumnsToContents()
+        self._journal_sort_controller.sort_current()
 
     def _select_pdf_target(
         self,

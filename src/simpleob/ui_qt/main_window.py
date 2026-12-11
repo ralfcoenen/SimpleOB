@@ -4,7 +4,6 @@ from collections.abc import Callable
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from uuid import UUID
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -142,6 +141,11 @@ from simpleob.ui_qt.profit_appropriation_dialog import (
 )
 from simpleob.ui_qt.reports_widget import ReportsWidget
 from simpleob.ui_qt.shareholder_dialog import ShareholdersDialog
+from simpleob.ui_qt.table_sorting import (
+    BOOKING_ID_ROLE,
+    SortValueTableWidgetItem,
+    TableSortController,
+)
 from simpleob.ui_qt.tax_depreciation_adjustment_dialog import (
     TaxDepreciationAdjustmentDialog,
 )
@@ -3640,6 +3644,10 @@ class MainWindow(QMainWindow):
             QAbstractItemView.SelectionMode.SingleSelection
         )
         self._journal_table.setAlternatingRowColors(True)
+        self._journal_sort_controller = TableSortController(
+            self._journal_table,
+            columns=(0, 3),
+        )
 
         header = self._journal_table.horizontalHeader()
 
@@ -3691,7 +3699,6 @@ class MainWindow(QMainWindow):
         """Aktualisiert die Journalanzeige."""
 
         self._journal_table.setRowCount(0)
-        self._journal_booking_ids: dict[int, UUID] = {}
 
         account_names = {
             account.number: account.name
@@ -3720,10 +3727,6 @@ class MainWindow(QMainWindow):
                 row = self._journal_table.rowCount()
                 self._journal_table.insertRow(row)
 
-                self._journal_booking_ids[
-                    row
-                ] = booking.booking_id
-
                 values = (
                     (
                         booking.booking_date.strftime(
@@ -3750,9 +3753,21 @@ class MainWindow(QMainWindow):
                 )
 
                 for column, value in enumerate(values):
-                    item = QTableWidgetItem(
-                        str(value)
+                    item = (
+                        SortValueTableWidgetItem(
+                            str(value),
+                            sort_value=(
+                                booking.booking_date
+                                if column == 0
+                                else int(line.account_number)
+                            ),
+                        )
+                        if column in (0, 3)
+                        else QTableWidgetItem(str(value))
                     )
+
+                    if column == 0:
+                        item.setData(BOOKING_ID_ROLE, booking.booking_id)
 
                     if column == 4:
                         item.setTextAlignment(
@@ -3772,6 +3787,14 @@ class MainWindow(QMainWindow):
                     )
 
                 first_line = False
+
+        sort_controller = getattr(
+            self,
+            "_journal_sort_controller",
+            None,
+        )
+        if sort_controller is not None:
+            sort_controller.sort_current()
 
         reports_widget = getattr(self, "_reports_widget", None)
         if refresh_person_account_reports and reports_widget is not None:
@@ -3828,8 +3851,11 @@ class MainWindow(QMainWindow):
 
         row = selected_rows[0].row()
 
-        booking_id = self._journal_booking_ids.get(
-            row
+        item = self._journal_table.item(row, 0)
+        booking_id = (
+            item.data(BOOKING_ID_ROLE)
+            if item is not None
+            else None
         )
 
         if booking_id is None:
