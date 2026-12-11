@@ -1,5 +1,6 @@
 """Tests für EBilanzService."""
 
+import tempfile
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -220,6 +221,7 @@ class FakeAdapter:
         self.received_paths: list[Path] = []
         self.validated_path: Path | None = None
         self.validated_content: str | None = None
+        self.validated_local_schema_paths: dict[str, Path] | None = None
 
     def model(
         self,
@@ -237,6 +239,8 @@ class FakeAdapter:
     def validate(
         self,
         entry_point: Path,
+        *,
+        local_schema_paths: dict[str, Path] | None = None,
     ) -> ArelleValidationResult:
         """Simuliert die Validierung einer erzeugten XBRL-Datei."""
 
@@ -244,6 +248,7 @@ class FakeAdapter:
         self.validated_content = entry_point.read_text(
             encoding="utf-8",
         )
+        self.validated_local_schema_paths = local_schema_paths
 
         return ArelleValidationResult(
             is_valid=True,
@@ -1699,10 +1704,10 @@ def test_hgbm_builders_integrate_bvv_book_value_differences(
         == Decimal("0.00")
     )
 
-def test_e_bilanz_service_validates_document_with_relative_schema_refs(
+def test_e_bilanz_service_passes_unchanged_xml_and_local_schema_paths(
     tmp_path: Path,
     ) -> None:
-    """Für die Offline-Validierung werden relative schemaRefs verwendet."""
+    """Das unveränderte XML und lokale Schema-Pfade gehen an den Adapter."""
 
     taxonomy_root = (
         tmp_path
@@ -1831,46 +1836,19 @@ def test_e_bilanz_service_validates_document_with_relative_schema_refs(
     assert adapter.validated_path is not None
     assert adapter.validated_content is not None
 
-    assert (
-        adapter.validated_path.parent.parent
-        == taxonomy_root
+    assert adapter.validated_path.parent.resolve().is_relative_to(
+        Path(tempfile.gettempdir()).resolve()
     )
+    assert not adapter.validated_path.is_relative_to(taxonomy_root)
+    assert not adapter.validated_path.exists()
 
-    gcd_relative_path = (
-        "../de-gcd-2025-04-01/"
-        "de-gcd-2025-04-01-shell.xsd"
-    )
+    assert adapter.validated_content == original_xml
+    assert adapter.validated_local_schema_paths == {
+        gcd_schema_ref_uri: gcd_path,
+        gaap_ci_schema_ref_uri: gaap_ci_path,
+    }
 
-    gaap_ci_relative_path = (
-        "../de-gaap-ci-2025-04-01/"
-        "de-gaap-ci-2025-04-01-shell-fiscal.xsd"
-    )
-
-    assert (
-        gcd_relative_path
-        in adapter.validated_content
-    )
-
-    assert (
-        gaap_ci_relative_path
-        in adapter.validated_content
-    )
-
-    assert (
-        gcd_schema_ref_uri
-        not in adapter.validated_content
-    )
-
-    assert (
-        gaap_ci_schema_ref_uri
-        not in adapter.validated_content
-    )
-
-    assert "file://" not in adapter.validated_content
-
-    assert str(tmp_path) not in adapter.validated_content
-
-    # Das eigentliche Exportdokument bleibt unverändert.
+    # Das Exportdokument und die Service-Stagingdatei bleiben unverändert.
     assert document.xml == original_xml
 
 

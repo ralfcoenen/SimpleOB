@@ -5,6 +5,7 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QComboBox,
+    QDateEdit,
     QLineEdit,
     QWidget,
 )
@@ -39,6 +40,9 @@ class SelectAllOnFocusFilter(QObject):
         if isinstance(watched, QComboBox):
             if watched.isEnabled() and watched.isEditable():
                 return watched.lineEdit()
+            return None
+
+        if isinstance(watched, QDateEdit):
             return None
 
         if isinstance(watched, QAbstractSpinBox):

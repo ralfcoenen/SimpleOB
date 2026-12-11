@@ -3,6 +3,10 @@
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
+from simpleob.exporter.xbrl_export import XbrlExporter
+from simpleob.taxonomy import arelle_adapter as arelle_adapter_module
 from simpleob.taxonomy.arelle_adapter import ArelleAdapter
 from simpleob.taxonomy.calculation import (
     TaxonomyCalculationRelation,
@@ -15,6 +19,7 @@ from simpleob.taxonomy.concept import (
     TaxonomyPeriodType,
 )
 from simpleob.taxonomy.concept_set import TaxonomyConceptSet
+from simpleob.taxonomy.entry_point import TaxonomyEntryPoint
 from simpleob.taxonomy.label import (
     TaxonomyLabelRole,
 )
@@ -71,6 +76,134 @@ def test_arelle_adapter_validates_taxonomy() -> None:
 
     finally:
         adapter.close()
+
+
+@pytest.mark.parametrize(
+    "xml_base",
+    (None, "https://example.invalid/xbrl/"),
+    ids=("without-xml-base", "with-xml-base"),
+)
+def test_arelle_adapter_validates_local_schema_ref_with_spaces(
+    tmp_path: Path,
+    monkeypatch,
+    xml_base: str | None,
+) -> None:
+    """Lokale file-URIs mit codierten Leerzeichen werden temporär umgeschrieben."""
+
+    taxonomy_root = tmp_path / "taxonomy with spaces"
+    taxonomy_root.mkdir()
+    schema_path = taxonomy_root / "minimal.xsd"
+    schema_path.write_text(
+        (
+            '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" '
+            'targetNamespace="urn:simpleob:test" '
+            'xmlns="urn:simpleob:test"/>'
+        ),
+        encoding="utf-8",
+    )
+
+    entry_point = TaxonomyEntryPoint(
+        path=schema_path,
+        namespace="urn:simpleob:test",
+        schema_imports=(),
+        schema_ref=schema_path.as_uri(),
+    )
+    original_xml = XbrlExporter().export(
+        contexts={},
+        units={},
+        facts=(),
+        taxonomy_namespace="urn:simpleob:test",
+        entry_points=(entry_point,),
+    )
+    if xml_base is not None:
+        original_xml = original_xml.replace(
+            "<xbrli:xbrl ",
+            f'<xbrli:xbrl xml:base="{xml_base}" ',
+            1,
+        )
+    assert "%20" in schema_path.as_uri()
+    original_bytes = original_xml.encode("utf-8")
+    instance_path = tmp_path / "instance.xbrl"
+    instance_path.write_bytes(original_bytes)
+
+    real_temporary_directory = arelle_adapter_module.TemporaryDirectory
+    temporary_directories = []
+
+    def track_temporary_directory(*args, **kwargs):
+        temporary_directory = real_temporary_directory(*args, **kwargs)
+        temporary_directories.append(Path(temporary_directory.name))
+        return temporary_directory
+
+    monkeypatch.setattr(
+        arelle_adapter_module,
+        "TemporaryDirectory",
+        track_temporary_directory,
+    )
+
+    adapter = ArelleAdapter()
+
+    try:
+        result = adapter.validate(instance_path)
+    finally:
+        adapter.close()
+
+    assert result.is_valid
+    assert result.errors == ()
+    assert instance_path.read_bytes() == original_bytes
+    assert len(temporary_directories) == 1
+    assert not temporary_directories[0].exists()
+
+
+def test_arelle_adapter_uses_absolute_path_when_relative_path_is_unavailable(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Bei nicht vergleichbaren Laufwerken wird ein absoluter Pfad verwendet."""
+
+    schema_path = tmp_path / "taxonomy with spaces" / "minimal.xsd"
+    schema_path.parent.mkdir()
+    schema_path.write_text(
+        '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>',
+        encoding="utf-8",
+    )
+    entry_point = TaxonomyEntryPoint(
+        path=schema_path,
+        namespace="urn:simpleob:test",
+        schema_imports=(),
+        schema_ref=schema_path.as_uri(),
+    )
+    original_xml = XbrlExporter().export(
+        contexts={},
+        units={},
+        facts=(),
+        taxonomy_namespace="urn:simpleob:test",
+        entry_points=(entry_point,),
+    )
+    instance_path = tmp_path / "instance.xbrl"
+    instance_path.write_text(original_xml, encoding="utf-8")
+
+    def reject_relative_path(*_args) -> str:
+        raise ValueError("Paths are on different drives")
+
+    monkeypatch.setattr(
+        arelle_adapter_module.os.path,
+        "relpath",
+        reject_relative_path,
+    )
+
+    with ArelleAdapter._validation_entry_point(instance_path) as validation_copy:
+        copied_document = arelle_adapter_module.etree.parse(str(validation_copy))
+        schema_ref = next(
+            copied_document.iter(
+                "{http://www.xbrl.org/2003/linkbase}schemaRef"
+            )
+        )
+        href = schema_ref.get("{http://www.w3.org/1999/xlink}href")
+
+        assert href == schema_path.resolve().as_posix()
+
+    assert not validation_copy.exists()
+    assert instance_path.read_text(encoding="utf-8") == original_xml
 
 
 def test_arelle_adapter_reports_validation_errors() -> None:

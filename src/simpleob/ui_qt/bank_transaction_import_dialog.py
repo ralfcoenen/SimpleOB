@@ -556,6 +556,7 @@ class BankTransactionImportDialog(QDialog):
         )
         for account in contra_accounts:
             contra.addItem(account_display_name(account), account.number)
+        contra.setMinimumHeight(20)
         contra.setEnabled(selectable)
         if proposal is not None and proposal.counter_lines:
             initial_account = proposal.counter_lines[0].account_number

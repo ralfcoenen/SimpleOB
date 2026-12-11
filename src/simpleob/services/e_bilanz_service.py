@@ -1,6 +1,5 @@
 """Anwendungsservice zur Erzeugung einer E-Bilanz."""
 
-import os
 from collections.abc import Mapping
 from dataclasses import replace
 from decimal import Decimal
@@ -1376,47 +1375,11 @@ class EBilanzService:
             gaap_ci_path
         )
 
-        taxonomy_root = Path(
-            os.path.commonpath(
-                (
-                    gcd_path.parent,
-                    gaap_ci_path.parent,
-                )
-            )
-        )
-
         with TemporaryDirectory(
             prefix="openbilanz-e-bilanz-",
-            dir=taxonomy_root,
         ) as temporary_directory:
             temporary_directory_path = Path(
                 temporary_directory
-            )
-
-            gcd_relative_path = Path(
-                os.path.relpath(
-                    gcd_path,
-                    temporary_directory_path,
-                )
-            ).as_posix()
-
-            gaap_ci_relative_path = Path(
-                os.path.relpath(
-                    gaap_ci_path,
-                    temporary_directory_path,
-                )
-            ).as_posix()
-
-            validation_xml = document.xml
-
-            validation_xml = validation_xml.replace(
-                gcd_entry_point.schema_ref_uri,
-                gcd_relative_path,
-            )
-
-            validation_xml = validation_xml.replace(
-                gaap_ci_entry_point.schema_ref_uri,
-                gaap_ci_relative_path,
             )
 
             instance_path = (
@@ -1425,10 +1388,14 @@ class EBilanzService:
             )
 
             instance_path.write_text(
-                validation_xml,
+                document.xml,
                 encoding="utf-8",
             )
 
             return self._adapter.validate(
-                instance_path
+                instance_path,
+                local_schema_paths={
+                    gcd_entry_point.schema_ref_uri: gcd_path,
+                    gaap_ci_entry_point.schema_ref_uri: gaap_ci_path,
+                },
             )

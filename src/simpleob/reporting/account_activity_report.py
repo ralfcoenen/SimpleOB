@@ -19,6 +19,7 @@ class AccountActivityReportLine:
     running_balance: Decimal
     booking_id: UUID
     is_opening: bool
+    counter_account_numbers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

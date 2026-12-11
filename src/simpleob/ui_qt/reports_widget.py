@@ -29,10 +29,6 @@ from simpleob.domain.person_account import PersonAccount
 from simpleob.services.fiscal_year_workspace import FiscalYearWorkspace
 from simpleob.services.pdf_reporting_service import PdfReportingService
 from simpleob.ui_qt.person_account_reports_widget import PersonAccountReportsWidget
-from simpleob.ui_qt.table_sorting import (
-    SortValueTableWidgetItem,
-    TableSortController,
-)
 
 
 class ReportsWidget(QWidget):
@@ -411,12 +407,13 @@ class ReportsWidget(QWidget):
         )
 
         self._account_activity_table = QTableWidget()
-        self._account_activity_table.setColumnCount(8)
+        self._account_activity_table.setColumnCount(9)
         self._account_activity_table.setHorizontalHeaderLabels(
             (
                 "Datum",
                 "Beleg",
                 "Konto",
+                "Gegenkonto",
                 "Bezeichnung",
                 "Buchungstext",
                 "Soll",
@@ -556,6 +553,7 @@ class ReportsWidget(QWidget):
                         line.booking_date.strftime("%d.%m.%Y"),
                         line.voucher_no,
                         statement.account_number,
+                        ", ".join(line.counter_account_numbers),
                         account_name,
                         line.description,
                         f"{line.debit:.2f}",
@@ -663,10 +661,6 @@ class ReportsWidget(QWidget):
             QTableWidget.EditTrigger.NoEditTriggers
         )
         self._journal_table.setAlternatingRowColors(True)
-        self._journal_sort_controller = TableSortController(
-            self._journal_table,
-            columns=(1, 4),
-        )
         layout.addWidget(self._journal_table)
 
     def _refresh_journal(self) -> None:
@@ -717,26 +711,13 @@ class ReportsWidget(QWidget):
             )
 
             for column, value in enumerate(values):
-                item = (
-                    SortValueTableWidgetItem(
-                        str(value),
-                        sort_value=(
-                            line.booking_date
-                            if column == 1
-                            else int(line.account_number)
-                        ),
-                    )
-                    if column in (1, 4)
-                    else QTableWidgetItem(str(value))
-                )
                 self._journal_table.setItem(
                     row_index,
                     column,
-                    item,
+                    QTableWidgetItem(str(value)),
                 )
 
         self._journal_table.resizeColumnsToContents()
-        self._journal_sort_controller.sort_current()
 
     def _select_pdf_target(
         self,

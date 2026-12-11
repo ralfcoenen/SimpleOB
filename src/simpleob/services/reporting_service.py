@@ -356,6 +356,25 @@ class ReportingService:
                     if booking_line.side is EntrySide.CREDIT
                     else ZERO
                 )
+                counter_side = (
+                    EntrySide.CREDIT
+                    if booking_line.side is EntrySide.DEBIT
+                    else EntrySide.DEBIT
+                )
+                counter_account_numbers = tuple(
+                    sorted(
+                        {
+                            candidate.account_number
+                            for candidate in booking.lines
+                            if (
+                                candidate.side is counter_side
+                                and candidate.account_number
+                                != normalized_account_number
+                            )
+                        },
+                        key=int,
+                    )
+                )
 
                 lines.append(
                     AccountActivityReportLine(
@@ -368,6 +387,7 @@ class ReportingService:
                         running_balance=running_balance,
                         booking_id=booking.booking_id,
                         is_opening=booking.booking_type is BookingType.OPENING,
+                        counter_account_numbers=counter_account_numbers,
                     )
                 )
 

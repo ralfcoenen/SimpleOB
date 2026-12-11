@@ -1,12 +1,20 @@
 """Adapter für die Nutzung von Arelle."""
 
+import os
+from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Iterator
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from arelle import XbrlConst
 from arelle.api.Session import Session
 from arelle.RuntimeOptions import RuntimeOptions
+from lxml import etree
 
 from simpleob.taxonomy.calculation import (
     TaxonomyCalculationRelation,
@@ -85,16 +93,21 @@ class ArelleAdapter:
         )
 
     def validate(
-            self,
-            entry_point: Path,
-            *,
-            internet_connectivity: str = "offline",
-        ) -> ArelleValidationResult:
+        self,
+        entry_point: Path,
+        *,
+        internet_connectivity: str = "offline",
+        local_schema_paths: Mapping[str, Path] | None = None,
+    ) -> ArelleValidationResult:
 
-            """Validiert eine Taxonomie oder XBRL-Datei über Arelle."""
+        """Validiert eine Taxonomie oder XBRL-Datei über Arelle."""
 
+        with self._validation_entry_point(
+            entry_point,
+            local_schema_paths=local_schema_paths,
+        ) as validation_entry_point:
             options = RuntimeOptions(
-                entrypointFile=str(entry_point),
+                entrypointFile=str(validation_entry_point),
                 internetConnectivity=internet_connectivity,
                 keepOpen=True,
                 validate=True,
@@ -120,6 +133,124 @@ class ArelleAdapter:
                 is_valid=not errors,
                 errors=errors,
             )
+
+    @staticmethod
+    @contextmanager
+    def _validation_entry_point(
+        entry_point: Path,
+        *,
+        local_schema_paths: Mapping[str, Path] | None = None,
+    ) -> Iterator[Path]:
+        """Erzeugt eine Prüfkopie mit lokalen Pfaden für bekannte schemaRefs."""
+
+        try:
+            parser = etree.XMLParser(
+                resolve_entities=False,
+                no_network=True,
+            )
+            document = etree.parse(str(entry_point), parser)
+        except (OSError, etree.XMLSyntaxError):
+            yield entry_point
+            return
+
+        href_attribute = (
+            "{http://www.w3.org/1999/xlink}href"
+        )
+        xml_base_attribute = (
+            "{http://www.w3.org/XML/1998/namespace}base"
+        )
+        local_schema_refs = []
+
+        for schema_ref in document.iter(
+            "{http://www.xbrl.org/2003/linkbase}schemaRef"
+        ):
+            href = schema_ref.get(href_attribute)
+            has_xml_base = any(
+                ancestor.get(xml_base_attribute)
+                for ancestor in (
+                    schema_ref,
+                    *schema_ref.iterancestors(),
+                )
+            )
+
+            if not href:
+                continue
+
+            mapped_path = (
+                local_schema_paths.get(href)
+                if local_schema_paths is not None
+                else None
+            )
+            if mapped_path is not None:
+                schema_path = Path(mapped_path).resolve()
+                if schema_path.is_file():
+                    local_schema_refs.append(
+                        (schema_ref, schema_path, has_xml_base)
+                    )
+                continue
+
+            try:
+                reference = urlsplit(href)
+            except ValueError:
+                continue
+
+            if (
+                reference.scheme.lower() != "file"
+                or reference.netloc.lower() not in ("", "localhost")
+                or "%" not in reference.path
+            ):
+                continue
+
+            schema_path = Path(
+                url2pathname(reference.path)
+            )
+
+            if not schema_path.is_absolute() or not schema_path.is_file():
+                continue
+
+            local_schema_refs.append(
+                (schema_ref, schema_path.resolve(), has_xml_base)
+            )
+
+        if not local_schema_refs:
+            yield entry_point
+            return
+
+        with TemporaryDirectory(
+            prefix="simpleob-arelle-validation-",
+        ) as temporary_directory:
+            temporary_root = Path(temporary_directory)
+
+            for schema_ref, schema_path, has_xml_base in local_schema_refs:
+                if has_xml_base:
+                    # Eine vorhandene XML-Basis würde relative Links anders
+                    # auflösen; absolute lokale Pfade vermeiden diese Änderung.
+                    relative_path = str(schema_path)
+                else:
+                    try:
+                        relative_path = os.path.relpath(
+                            schema_path,
+                            temporary_root,
+                        )
+                    except ValueError:
+                        # Auf getrennten Laufwerken gibt es keinen relativen Pfad.
+                        # Arelle kann absolute lokale Pfade mit Leerzeichen lesen,
+                        # solange sie nicht als percent-codierte file:-URI ankommen.
+                        relative_path = str(schema_path)
+
+                schema_ref.set(
+                    href_attribute,
+                    Path(relative_path).as_posix(),
+                )
+
+            validation_copy = temporary_root / entry_point.name
+            document.write(
+                str(validation_copy),
+                encoding="UTF-8",
+                xml_declaration=True,
+            )
+
+            yield validation_copy
 
     def concept(
         self,

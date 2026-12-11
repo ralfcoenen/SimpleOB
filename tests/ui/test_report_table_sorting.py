@@ -20,7 +20,6 @@ from simpleob.reporting.trial_balance_report import (
 )
 from simpleob.ui_qt.main_window import MainWindow
 from simpleob.ui_qt.reports_widget import ReportsWidget
-from simpleob.ui_qt.table_sorting import BOOKING_ID_ROLE, SORT_VALUE_ROLE
 
 _APP = QApplication.instance() or QApplication([])
 _FISCAL_YEAR = FiscalYear(date(2025, 1, 1), date(2025, 12, 31))
@@ -128,7 +127,7 @@ def _journal_report() -> JournalReport:
     return JournalReport(date(2025, 1, 1), date(2025, 12, 31), lines)
 
 
-def test_reports_journal_sorts_date_chronologically_and_account_numerically() -> None:
+def test_reports_journal_header_clicks_keep_report_order() -> None:
     report = _journal_report()
     workspace = SimpleNamespace(
         build_journal_report=lambda **_kwargs: report,
@@ -136,28 +135,25 @@ def test_reports_journal_sorts_date_chronologically_and_account_numerically() ->
     widget = _reports_widget(workspace)
     widget._refresh_journal()
     header = widget._journal_table.horizontalHeader()
+    original_rows = tuple(
+        tuple(
+            widget._journal_table.item(row, column).text()
+            for column in range(widget._journal_table.columnCount())
+        )
+        for row in range(widget._journal_table.rowCount())
+    )
 
     header.sectionClicked.emit(1)
-    assert [
-        widget._journal_table.item(row, 1).text()
-        for row in range(widget._journal_table.rowCount())
-    ] == ["02.01.2025", "10.01.2025", "01.12.2025"]
-    header.sectionClicked.emit(1)
-    assert [
-        widget._journal_table.item(row, 1).text()
-        for row in range(widget._journal_table.rowCount())
-    ] == ["01.12.2025", "10.01.2025", "02.01.2025"]
-
     header.sectionClicked.emit(4)
-    assert [
-        widget._journal_table.item(row, 4).text()
+    current_rows = tuple(
+        tuple(
+            widget._journal_table.item(row, column).text()
+            for column in range(widget._journal_table.columnCount())
+        )
         for row in range(widget._journal_table.rowCount())
-    ] == ["2", "10", "100"]
-    header.sectionClicked.emit(4)
-    assert [
-        widget._journal_table.item(row, 4).text()
-        for row in range(widget._journal_table.rowCount())
-    ] == ["100", "10", "2"]
+    )
+    assert current_rows == original_rows
+    assert not widget._journal_table.isSortingEnabled()
     widget.close()
 
 
@@ -191,44 +187,31 @@ class _JournalHarness:
         self._export_journal_pdf = lambda: None
 
 
-def test_main_journal_sorting_uses_dates_and_survives_booking_row_moves() -> None:
+def test_main_journal_header_clicks_keep_booking_order_and_storno_mapping() -> None:
     window = _JournalHarness()
     MainWindow._create_journal_tab(window)
     table = window._journal_table
     header = table.horizontalHeader()
-
-    header.sectionClicked.emit(0)
-    dates = [
-        table.item(row, 0).data(SORT_VALUE_ROLE)
-        for row in range(table.rowCount())
-    ]
-    assert dates == sorted(dates)
-    booking_dates = {
-        booking.booking_id: booking.booking_date
-        for booking in window._workspace.journal
-    }
-    assert all(
-        booking_dates[table.item(row, 0).data(BOOKING_ID_ROLE)]
-        == table.item(row, 0).data(SORT_VALUE_ROLE)
+    original_rows = tuple(
+        tuple(table.item(row, column).text() for column in range(table.columnCount()))
         for row in range(table.rowCount())
     )
-    header.sectionClicked.emit(0)
-    dates = [
-        table.item(row, 0).data(SORT_VALUE_ROLE)
-        for row in range(table.rowCount())
-    ]
-    assert dates == sorted(dates, reverse=True)
+    expected_booking_ids = tuple(
+        booking.booking_id
+        for booking in window._workspace.journal
+        for _line in booking.lines
+    )
 
+    header.sectionClicked.emit(0)
     header.sectionClicked.emit(3)
-    account_numbers = [
-        table.item(row, 3).data(SORT_VALUE_ROLE)
+    current_rows = tuple(
+        tuple(table.item(row, column).text() for column in range(table.columnCount()))
         for row in range(table.rowCount())
-    ]
-    assert account_numbers == sorted(account_numbers)
-    header.sectionClicked.emit(3)
-    account_numbers = [
-        table.item(row, 3).data(SORT_VALUE_ROLE)
+    )
+    assert current_rows == original_rows
+    assert tuple(
+        window._journal_booking_ids[row]
         for row in range(table.rowCount())
-    ]
-    assert account_numbers == sorted(account_numbers, reverse=True)
+    ) == expected_booking_ids
+    assert not table.isSortingEnabled()
     window._journal_tab.close()
