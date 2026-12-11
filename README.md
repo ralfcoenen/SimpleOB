@@ -7,9 +7,9 @@ ausgelieferte Anwendung heißt **SimpleOB**.
 
 ## Aktueller Stand
 
-Aktuelle Projektversion: **0.62.1** (`pyproject.toml`). Diese Dokumentation
-bereitet die geplante Veröffentlichung **0.63.0** vor. Die Neuerungen stehen
-in den [Release-Notes für 0.63.0](packaging/macos/release-notes/0.63.0.md).
+Aktuelle Projektversion: **0.63.0** (`pyproject.toml`). Diese Dokumentation
+bereitet die geplante Veröffentlichung **0.63.1** vor. Die Neuerungen stehen
+in den [Release-Notes für 0.63.1](packaging/macos/release-notes/0.63.1.md).
 
 SimpleOB bietet derzeit:
 
