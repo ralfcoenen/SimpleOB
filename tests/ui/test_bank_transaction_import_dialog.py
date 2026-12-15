@@ -501,6 +501,9 @@ def test_visible_import_row_opens_splitter_and_adds_counter_line(tmp_path):
     assert account_entry.height() >= 28
     assert split_button.isVisible() and split_button.isEnabled()
     assert split_button.height() >= 30
+    summary = dialog._counter_summary_labels[0]
+    assert not summary.wordWrap()
+    assert summary.toolTip() == summary.text()
     assert 56 <= dialog._table.rowHeight(0) <= 76
 
     for size in ((1250, 650), (820, 540)):

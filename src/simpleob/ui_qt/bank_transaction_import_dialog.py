@@ -654,6 +654,11 @@ class BankTransactionImportDialog(QDialog):
         summary.setWordWrap(True)
         if proposal is not None:
             self._counter_summary_labels[row] = summary
+        summary.setWordWrap(False)
+        summary.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Fixed,
+        )
         contra_layout = QVBoxLayout()
         contra_layout.setContentsMargins(2, 2, 2, 2)
         contra_layout.setSpacing(3)
@@ -802,10 +807,12 @@ class BankTransactionImportDialog(QDialog):
             return
         total = sum((line.amount for line in proposal.counter_lines), Decimal("0.00"))
         difference = abs(proposal.transaction.amount) - total
-        label.setText(
+        text = (
             f"{len(proposal.counter_lines)} Zeile(n); zugeordnet "
             f"{format_german_amount(total)} €; Rest {format_german_amount(difference)} €"
         )
+        label.setText(text)
+        label.setToolTip(text)
 
     def _edit_description(self, proposal: BankBookingProposal, value: str, row: int) -> None:
         proposal.description = value
