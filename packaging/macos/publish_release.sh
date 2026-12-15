@@ -205,26 +205,98 @@ done
 # Vorhandene Tags und Releases niemals überschreiben.
 #
 
-if git rev-parse \
+LOCAL_TAG_EXISTS=false
+REMOTE_TAG_EXISTS=false
+
+if git show-ref \
     --verify \
     --quiet \
-    "refs/tags/${RELEASE_TAG}" \
-    >/dev/null
+    "refs/tags/${RELEASE_TAG}"
 then
+    LOCAL_TAG_EXISTS=true
+    LOCAL_TAG_COMMIT="$(
+        git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}"
+    )"
+
+    if [[ "${LOCAL_TAG_COMMIT}" != "${LOCAL_HEAD}" ]]; then
+        echo >&2 \
+            "Fehler: Der lokale Tag ${RELEASE_TAG} zeigt nicht auf HEAD."
+        exit 1
+    fi
+fi
+
+if ! REMOTE_TAG_REFS="$(
+    git ls-remote \
+        --tags \
+        origin \
+        "refs/tags/${RELEASE_TAG}" \
+        "refs/tags/${RELEASE_TAG}^{}"
+)"; then
     echo >&2 \
-        "Fehler: Der lokale Tag ${RELEASE_TAG} existiert bereits."
+        "Fehler: Der Remote-Tag ${RELEASE_TAG} konnte nicht geprüft werden."
     exit 1
 fi
 
-if git ls-remote \
-    --exit-code \
-    --tags \
-    origin \
-    "refs/tags/${RELEASE_TAG}" \
-    >/dev/null 2>&1
-then
+REMOTE_TAG_REF="refs/tags/${RELEASE_TAG}"
+REMOTE_PEELED_REF="${REMOTE_TAG_REF}^{}"
+REMOTE_DIRECT_OID=""
+REMOTE_PEELED_OID=""
+REMOTE_INVALID=false
+
+while IFS=$'\t' read -r remote_oid remote_ref extra; do
+    [[ -z "${remote_oid}${remote_ref}${extra}" ]] && continue
+
+    if [[ -n "${extra}" || ! "${remote_oid}" =~ ^[[:xdigit:]]{40}([[:xdigit:]]{24})?$ ]]; then
+        REMOTE_INVALID=true
+        break
+    fi
+
+    case "${remote_ref}" in
+        "${REMOTE_TAG_REF}")
+            if [[ -n "${REMOTE_DIRECT_OID}" && "${REMOTE_DIRECT_OID}" != "${remote_oid}" ]]; then
+                REMOTE_INVALID=true
+                break
+            fi
+            REMOTE_DIRECT_OID="${remote_oid}"
+            ;;
+        "${REMOTE_PEELED_REF}")
+            if [[ -n "${REMOTE_PEELED_OID}" && "${REMOTE_PEELED_OID}" != "${remote_oid}" ]]; then
+                REMOTE_INVALID=true
+                break
+            fi
+            REMOTE_PEELED_OID="${remote_oid}"
+            ;;
+        *)
+            REMOTE_INVALID=true
+            break
+            ;;
+    esac
+done <<< "${REMOTE_TAG_REFS}"
+
+if [[ "${REMOTE_INVALID}" == true || ( -n "${REMOTE_PEELED_OID}" && -z "${REMOTE_DIRECT_OID}" ) ]]; then
     echo >&2 \
-        "Fehler: Der Tag ${RELEASE_TAG} existiert bereits auf origin."
+        "Fehler: Die Remote-Referenz für ${RELEASE_TAG} ist ungültig oder widersprüchlich."
+    exit 1
+fi
+
+if [[ -n "${REMOTE_PEELED_OID}" ]]; then
+    REMOTE_TAG_COMMIT="${REMOTE_PEELED_OID}"
+else
+    REMOTE_TAG_COMMIT="${REMOTE_DIRECT_OID}"
+fi
+
+if [[ -n "${REMOTE_TAG_COMMIT}" ]]; then
+    REMOTE_TAG_EXISTS=true
+    if [[ "${REMOTE_TAG_COMMIT}" != "${LOCAL_HEAD}" ]]; then
+        echo >&2 \
+            "Fehler: Der Remote-Tag ${RELEASE_TAG} zeigt nicht auf HEAD."
+        exit 1
+    fi
+fi
+
+if [[ "${LOCAL_TAG_EXISTS}" != "${REMOTE_TAG_EXISTS}" ]]; then
+    echo >&2 \
+        "Fehler: Lokaler und Remote-Tag ${RELEASE_TAG} sind inkonsistent vorhanden."
     exit 1
 fi
 
@@ -251,10 +323,15 @@ echo "  Branch:        ${CURRENT_BRANCH}"
 echo "  Release-Datei: ${RELEASE_ARCHIVE}"
 echo
 echo "Folgende Schritte werden ausgeführt:"
-echo "  1. Annotierten Git-Tag ${RELEASE_TAG} erstellen"
-echo "  2. Tag zu origin pushen"
-echo "  3. GitHub Release '${RELEASE_TITLE}' veröffentlichen"
-echo "  4. Release-ZIP hochladen"
+if [[ "${LOCAL_TAG_EXISTS}" == true ]]; then
+    echo "  1. GitHub Release '${RELEASE_TITLE}' veröffentlichen"
+    echo "  2. Release-ZIP hochladen"
+else
+    echo "  1. Annotierten Git-Tag ${RELEASE_TAG} erstellen"
+    echo "  2. Tag zu origin pushen"
+    echo "  3. GitHub Release '${RELEASE_TITLE}' veröffentlichen"
+    echo "  4. Release-ZIP hochladen"
+fi
 echo
 
 read -r -p \
@@ -342,22 +419,26 @@ EOF_NOTES
 # Tag erstellen und veröffentlichen.
 #
 
-git tag \
-    -a "${RELEASE_TAG}" \
-    -m "Release ${RELEASE_TAG}" \
-    "${LOCAL_HEAD}"
+if [[ "${LOCAL_TAG_EXISTS}" != true ]]; then
+    git tag \
+        -a "${RELEASE_TAG}" \
+        -m "Release ${RELEASE_TAG}" \
+        "${LOCAL_HEAD}"
 
-TAG_COMMIT="$(
-    git rev-list -n 1 "${RELEASE_TAG}"
-)"
+    TAG_COMMIT="$(
+        git rev-list -n 1 "${RELEASE_TAG}"
+    )"
 
-if [[ "${TAG_COMMIT}" != "${LOCAL_HEAD}" ]]; then
-    echo >&2 \
-        "Fehler: Der erzeugte Tag zeigt nicht auf HEAD."
-    exit 1
+    if [[ "${TAG_COMMIT}" != "${LOCAL_HEAD}" ]]; then
+        echo >&2 \
+            "Fehler: Der erzeugte Tag zeigt nicht auf HEAD."
+        exit 1
+    fi
+
+    git push origin "${RELEASE_TAG}"
+else
+    echo "Die geprüften lokalen und entfernten Tags werden wiederverwendet."
 fi
-
-git push origin "${RELEASE_TAG}"
 
 #
 # GitHub Release erstellen.
