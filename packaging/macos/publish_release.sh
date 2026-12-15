@@ -217,12 +217,6 @@ then
     LOCAL_TAG_COMMIT="$(
         git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}"
     )"
-
-    if [[ "${LOCAL_TAG_COMMIT}" != "${LOCAL_HEAD}" ]]; then
-        echo >&2 \
-            "Fehler: Der lokale Tag ${RELEASE_TAG} zeigt nicht auf HEAD."
-        exit 1
-    fi
 fi
 
 if ! REMOTE_TAG_REFS="$(
@@ -287,17 +281,33 @@ fi
 
 if [[ -n "${REMOTE_TAG_COMMIT}" ]]; then
     REMOTE_TAG_EXISTS=true
-    if [[ "${REMOTE_TAG_COMMIT}" != "${LOCAL_HEAD}" ]]; then
-        echo >&2 \
-            "Fehler: Der Remote-Tag ${RELEASE_TAG} zeigt nicht auf HEAD."
-        exit 1
-    fi
 fi
 
 if [[ "${LOCAL_TAG_EXISTS}" != "${REMOTE_TAG_EXISTS}" ]]; then
     echo >&2 \
         "Fehler: Lokaler und Remote-Tag ${RELEASE_TAG} sind inkonsistent vorhanden."
     exit 1
+fi
+
+if [[ "${LOCAL_TAG_EXISTS}" == true ]]; then
+    if [[ "${LOCAL_TAG_COMMIT}" != "${REMOTE_TAG_COMMIT}" ]]; then
+        echo >&2 \
+            "Fehler: Lokaler und entfernter Tag ${RELEASE_TAG} zeigen auf unterschiedliche Commits."
+        exit 1
+    fi
+
+    RELEASE_COMMIT="${LOCAL_TAG_COMMIT}"
+    if ! git merge-base \
+        --is-ancestor \
+        "${RELEASE_COMMIT}" \
+        "${LOCAL_HEAD}"
+    then
+        echo >&2 \
+            "Fehler: Der Tag-Commit ${RELEASE_COMMIT} gehört nicht zur aktuellen Git-Historie."
+        exit 1
+    fi
+else
+    RELEASE_COMMIT="${LOCAL_HEAD}"
 fi
 
 if gh release view \
@@ -318,7 +328,7 @@ echo "SimpleOB-Veröffentlichung"
 echo
 echo "  Version:       ${PROJECT_VERSION}"
 echo "  Tag:           ${RELEASE_TAG}"
-echo "  Commit:        ${LOCAL_HEAD}"
+echo "  Commit:        ${RELEASE_COMMIT}"
 echo "  Branch:        ${CURRENT_BRANCH}"
 echo "  Release-Datei: ${RELEASE_ARCHIVE}"
 echo
@@ -423,15 +433,15 @@ if [[ "${LOCAL_TAG_EXISTS}" != true ]]; then
     git tag \
         -a "${RELEASE_TAG}" \
         -m "Release ${RELEASE_TAG}" \
-        "${LOCAL_HEAD}"
+        "${RELEASE_COMMIT}"
 
     TAG_COMMIT="$(
         git rev-list -n 1 "${RELEASE_TAG}"
     )"
 
-    if [[ "${TAG_COMMIT}" != "${LOCAL_HEAD}" ]]; then
+    if [[ "${TAG_COMMIT}" != "${RELEASE_COMMIT}" ]]; then
         echo >&2 \
-            "Fehler: Der erzeugte Tag zeigt nicht auf HEAD."
+            "Fehler: Der erzeugte Tag zeigt nicht auf den vorgesehenen Release-Commit."
         exit 1
     fi
 
