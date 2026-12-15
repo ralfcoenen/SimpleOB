@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
 
 from simpleob.domain.account import Account
 from simpleob.domain.account_type import AccountType
+from simpleob.domain.business_partner import BusinessPartner
+from simpleob.domain.person_account import PersonAccount
 from simpleob.domain.person_account_role import PersonAccountRole
 from simpleob.domain.template_account import TemplateAccount
 from simpleob.domain.vat_accounts import VatAccounts
@@ -126,6 +128,47 @@ def test_general_booking_account_choices_include_person_and_tax_accounts():
 
     window.close()
     app.processEvents()
+
+
+def test_booking_account_source_merges_person_accounts_once():
+    window = _booking_window()
+    chart_accounts = (window._accounts[1], window._accounts[3])
+    person_accounts = tuple(
+        PersonAccount(
+            account=account,
+            partner=BusinessPartner(
+                company_id=window._context.company.company_id,
+                name=account.name,
+                is_customer=(
+                    account.person_account_role is PersonAccountRole.DEBITOR
+                ),
+                is_supplier=(
+                    account.person_account_role is PersonAccountRole.KREDITOR
+                ),
+            ),
+            role=account.person_account_role,
+        )
+        for account in (window._accounts[0], window._accounts[2])
+    )
+    window._person_account_repository = SimpleNamespace(
+        list_for_company=lambda **_kwargs: person_accounts
+    )
+
+    merged = window._bookable_accounts_for_entry(
+        accounts=chart_accounts,
+        excluded_account_numbers=set(),
+    )
+
+    assert tuple(account.number for account in merged) == (
+        "1576",
+        "1776",
+        "10000",
+        "70000",
+    )
+    assert len({account.number for account in merged}) == len(merged)
+    assert merged[2].person_account_role is PersonAccountRole.DEBITOR
+    assert merged[3].person_account_role is PersonAccountRole.KREDITOR
+    window.close()
 
 
 def test_booking_tab_open_and_successful_transfer_focus_and_select_date():

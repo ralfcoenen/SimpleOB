@@ -5,11 +5,10 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import QDate, Qt, QTimer
+from PySide6.QtCore import QDate, QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QDialogButtonBox,
     QFileDialog,
     QLineEdit,
@@ -21,6 +20,10 @@ from PySide6.QtWidgets import (
 )
 
 from simpleob.domain.account import Account
+from simpleob.domain.account_display import (
+    account_display_name,
+    account_name_with_role,
+)
 from simpleob.domain.account_type import AccountType
 from simpleob.domain.bank_booking_proposal import CounterBookingLineProposal
 from simpleob.domain.bank_transaction import BankImportSource
@@ -46,6 +49,11 @@ _APP = QApplication.instance() or QApplication([])
 def isolated_profiles(tmp_path, monkeypatch):
     store = CsvImportProfileStore(tmp_path / "profiles.json")
     monkeypatch.setattr(import_dialog_module, "CsvImportProfileStore", lambda: store)
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
     return store
 
 
@@ -76,17 +84,23 @@ def _csv(tmp_path, contents=None):
     return path
 
 
-def _dialog(*, duplicate_lookup=lambda _transaction: None, post_proposal=lambda *_args, **_kwargs: None):
+def _dialog(
+    *,
+    accounts=None,
+    duplicate_lookup=lambda _transaction: None,
+    post_proposal=lambda *_args, **_kwargs: None,
+):
     parent = QWidget()
+    available_accounts = _accounts() if accounts is None else accounts
     booking_frame = BookingFrame(
         parent=parent,
-        accounts=_accounts(),
+        accounts=available_accounts,
         equity_contribution_account_numbers=frozenset(),
         on_booking_created=lambda *_args: None,
     )
     dialog = BankTransactionImportDialog(
         parent=parent,
-        accounts=_accounts(),
+        accounts=available_accounts,
         amount_entry_factory=booking_frame.create_amount_entry,
         bank_account_numbers=frozenset({"1200"}),
         duplicate_lookup=duplicate_lookup,
@@ -99,9 +113,9 @@ def _dialog(*, duplicate_lookup=lambda _transaction: None, post_proposal=lambda 
 
 def _prepare_valid_row(dialog, path):
     dialog.load_csv(path)
-    dialog._bank_account_combo.setCurrentIndex(1)
-    contra = dialog._counter_combos[0]
-    contra.setCurrentIndex(contra.findData("10000"))
+    dialog._bank_account_entry.setText("1200")
+    contra = dialog._counter_entries[0]
+    contra.setText("10000")
     return dialog._checkbox(0)
 
 
@@ -111,12 +125,44 @@ def test_import_dialog_loads_synthetic_csv_and_edits_proposal(tmp_path):
 
     assert dialog.transactions[0].amount == Decimal("-119.00")
     assert dialog._table.rowCount() == 1
-    assert dialog._bank_account_combo.itemData(1) == "1200"
     assert dialog._checkbox(0).isEnabled() is False
 
-    dialog._bank_account_combo.setCurrentIndex(1)
-    contra = dialog._counter_combos[0]
-    contra.setCurrentIndex(contra.findData("10000"))
+
+def test_import_account_sources_are_deduplicated_by_number(tmp_path):
+    person_account = _accounts()[-1]
+    ordinary_account = Account(
+        TemplateAccount(person_account.number, "Doppelte Sachkontozeile", AccountType.ASSET)
+    )
+    dialog = _dialog(accounts=(*_accounts(), ordinary_account))
+    dialog.load_csv(_csv(tmp_path))
+
+    matching_accounts = tuple(
+        account
+        for account in dialog._accounts
+        if account.number == person_account.number
+    )
+    entry = dialog._counter_entries[0]
+    entry.completer().setCompletionPrefix(person_account.number)
+    completion_model = entry.completer().completionModel()
+    suggestions = tuple(
+        completion_model.index(row, 0).data()
+        for row in range(completion_model.rowCount())
+    )
+
+    assert matching_accounts == (person_account,)
+    assert suggestions == (account_display_name(person_account),)
+    assert entry.account is None
+    entry.setText(person_account.number)
+    assert entry.account == person_account
+    assert dialog._counter_account_names[0].text() == account_name_with_role(
+        person_account
+    )
+    dialog.close()
+
+    dialog._bank_account_entry.setText("1200")
+    assert dialog._bank_account_entry.account.number == "1200"
+    contra = dialog._counter_entries[0]
+    contra.setText("10000")
     dialog._table.cellWidget(0, 6).setText("Geänderter Buchungstext")
     dialog._table.cellWidget(0, 1).setDate(QDate(2026, 11, 18))
     proposal = dialog._proposals[0]
@@ -127,6 +173,42 @@ def test_import_dialog_loads_synthetic_csv_and_edits_proposal(tmp_path):
     assert proposal.booking_date == date(2026, 11, 18)
     assert proposal.is_valid
     assert dialog._checkbox(0).isEnabled()
+    dialog.close()
+
+
+def test_bank_import_account_entries_accept_manual_and_suggested_values(tmp_path):
+    dialog = _dialog()
+    dialog.load_csv(_csv(tmp_path))
+    proposal = dialog._proposals[0]
+    bank_account = next(account for account in _accounts() if account.number == "1200")
+    contra_account = next(account for account in _accounts() if account.number == "4930")
+
+    dialog._bank_account_entry.setText("1200")
+    dialog._counter_entries[0].setText("4930")
+    assert proposal.bank_account_number == "1200"
+    assert proposal.counter_lines[0].account_number == "4930"
+    assert proposal.is_valid
+
+    dialog._bank_account_entry.setText("12")
+    assert proposal.bank_account_number is None
+    assert "nicht zulässige Bankkontonummer" in dialog._bank_account_error.text()
+    dialog._counter_entries[0].setText("99")
+    assert proposal.counter_lines[0].account_number is None
+    assert not proposal.is_valid
+    assert "Unbekannte Kontonummer" in dialog._table.item(0, 7).text()
+
+    dialog._bank_account_entry.setText("12")
+    dialog._bank_account_entry.completer().activated.emit(
+        account_display_name(bank_account)
+    )
+    dialog._counter_entries[0].setText("49")
+    dialog._counter_entries[0].completer().activated.emit(
+        account_display_name(contra_account)
+    )
+    assert dialog._bank_account_entry.text() == "1200"
+    assert dialog._counter_entries[0].text() == "4930"
+    assert dialog._counter_account_names[0].text() == "Bürobedarf"
+    assert proposal.is_valid
     dialog.close()
 
 
@@ -286,7 +368,7 @@ def test_counter_line_dialog_edits_account_amount_and_accepts_split():
         (CounterBookingLineProposal("4930", Decimal("119.00")),)
     )
     first = dialog._rows[0]
-    first["account"].setCurrentIndex(first["account"].findData("10000"))
+    first["account"].setText("10000")
     first["amount"].setText("10000")
     assert dialog._current_total() == Decimal("100.00")
     assert "Differenz: 19,00 €" in dialog._sum_label.text()
@@ -294,7 +376,7 @@ def test_counter_line_dialog_edits_account_amount_and_accepts_split():
     assert first["amount"].text() == "100,00"
     dialog._add_line_button.click()
     second = dialog._rows[1]
-    second["account"].setCurrentIndex(second["account"].findData("1576"))
+    second["account"].setText("1576")
     second["amount"].setText("1900")
     assert dialog._current_total() == Decimal("119.00")
     assert "Differenz: 0,00 €" in dialog._sum_label.text()
@@ -376,15 +458,17 @@ def test_counter_line_dialog_sizes_table_and_controls_for_available_screen():
     dialog.show()
     _APP.processEvents()
 
-    account_combo = dialog._rows[0]["account"]
+    account_entry = dialog._rows[0]["account"]
     amount_edit = dialog._rows[0]["amount"]
     remove_button = dialog._rows[0]["remove"]
     assert dialog.width() >= dialog.minimumWidth()
     assert dialog.height() >= dialog.minimumHeight()
     assert dialog.isSizeGripEnabled()
-    assert account_combo.isVisible() and account_combo.width() >= 300
+    assert account_entry.isVisible() and account_entry.width() >= 300
+    assert account_entry.height() >= 28
     assert amount_edit.isVisible() and amount_edit.width() >= 130
     assert remove_button.isVisible() and remove_button.width() >= 100
+    assert dialog._table.rowHeight(0) >= 60
     assert dialog._sum_label.isVisible()
     assert dialog._buttons.isVisible()
 
@@ -406,23 +490,33 @@ def test_visible_import_row_opens_splitter_and_adds_counter_line(tmp_path):
 
     assert dialog._table.rowCount() == 1
     cell = dialog._table.cellWidget(0, 5)
-    combo = cell.findChild(QComboBox)
+    account_entry = cell.findChild(import_dialog_module.AccountNumberEntry)
     split_button = next(
         button
         for button in cell.findChildren(QPushButton)
         if button.text() == "Aufteilen …"
     )
-    assert combo is not None
-    assert combo.isVisible() and combo.isEnabled()
-    assert combo.height() >= 20
+    assert account_entry is not None
+    assert account_entry.isVisible() and account_entry.isEnabled()
+    assert account_entry.height() >= 28
     assert split_button.isVisible() and split_button.isEnabled()
-    assert split_button.height() >= 20
-    assert dialog._table.rowHeight(0) >= 70
+    assert split_button.height() >= 30
+    assert 56 <= dialog._table.rowHeight(0) <= 76
 
-    QTest.mouseClick(combo, Qt.MouseButton.LeftButton)
+    for size in ((1250, 650), (820, 540)):
+        dialog.resize(*size)
+        _APP.processEvents()
+        for control in (account_entry, split_button):
+            position = control.mapTo(cell, QPoint(0, 0))
+            assert position.y() >= 0
+            assert position.y() + control.height() <= cell.height()
+            assert control.fontMetrics().height() <= control.height()
+
+    QTest.mouseClick(account_entry, Qt.MouseButton.LeftButton)
+    QTest.keyClicks(account_entry, "4")
     _APP.processEvents()
-    assert combo.view().isVisible()
-    QTest.keyClick(combo, Qt.Key.Key_Escape)
+    assert account_entry.completer().popup().isVisible()
+    QTest.keyClick(account_entry, Qt.Key.Key_Escape)
 
     result = []
 
@@ -468,7 +562,7 @@ def test_profile_selection_invalidates_preview_and_reuses_booking_flow(tmp_path,
     dialog.load_csv(path)
     assert dialog.transactions[0].amount == Decimal("119.00")
     assert dialog._proposals[0].bank_account_number == "1200"
-    dialog._counter_combos[0].setCurrentIndex(dialog._counter_combos[0].findData("4930"))
+    dialog._counter_entries[0].setText("4930")
     dialog._checkbox(0).setChecked(True)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
@@ -540,8 +634,8 @@ def test_wizard_six_transactions_save_and_hand_over_to_existing_booking(tmp_path
     assert len(dialog._proposals) == 5
     assert not dialog._checkbox(5).isEnabled()
     assert posted == []
-    dialog._bank_account_combo.setCurrentIndex(1)
-    dialog._counter_combos[0].setCurrentIndex(dialog._counter_combos[0].findData("4930"))
+    dialog._bank_account_entry.setText("1200")
+    dialog._counter_entries[0].setText("4930")
     dialog._checkbox(0).setChecked(True)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **kw: QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
@@ -552,9 +646,16 @@ def test_wizard_six_transactions_save_and_hand_over_to_existing_booking(tmp_path
     dialog.close()
 
 
-def test_explicit_profile_edit_saves_rename_and_preserves_identity(tmp_path, isolated_profiles):
+def test_explicit_profile_edit_saves_mapping_and_rename_and_preserves_identity(tmp_path, isolated_profiles, monkeypatch):
     profile = qonto_compatibility_profile()
-    isolated_profiles.save((profile,))
+    other = replace(
+        profile,
+        profile_id=uuid4(),
+        name="Anderes Profil",
+        import_source=BankImportSource("andere.bank"),
+    )
+    isolated_profiles.save((profile, other))
+    unchanged_other = isolated_profiles.load()[1]
     dialog = _dialog()
     dialog._csv_path = _csv(tmp_path)
     results = []
@@ -564,13 +665,19 @@ def test_explicit_profile_edit_saves_rename_and_preserves_identity(tmp_path, iso
         try:
             wizard.next()
             assert wizard.currentId() == 1
+            wizard._positive.setCurrentIndex(wizard._positive.findData("outflow"))
             wizard.next()
             assert wizard.currentId() == 2
             wizard.next()
             assert wizard.currentId() == 3
             wizard._name.setText("Umbenannt")
             assert not wizard._source.isEnabled()
-            wizard.button(QWizard.WizardButton.FinishButton).click()
+            monkeypatch.setattr(
+                QMessageBox,
+                "warning",
+                lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+            )
+            wizard._save_existing_button.click()
             assert wizard.profile is not None
             results.append(True)
         except Exception as exc:
@@ -580,11 +687,93 @@ def test_explicit_profile_edit_saves_rename_and_preserves_identity(tmp_path, iso
     QTimer.singleShot(0, edit_and_save)
     dialog._edit_profile(new=False)
     assert results == [True]
-    restored, = isolated_profiles.load()
+    restored, restored_other = isolated_profiles.load()
     assert restored.name == "Umbenannt"
     assert restored.profile_id == profile.profile_id
     assert restored.import_source == profile.import_source
+    assert restored.amount.positive_means == "outflow"
+    assert restored_other == unchanged_other
+    reloaded = CsvImportProfileStore(isolated_profiles.path).load()
+    assert reloaded[0].amount.positive_means == "outflow"
     dialog.close()
+
+
+def test_existing_profile_can_be_saved_as_new_without_changing_original(tmp_path, isolated_profiles, monkeypatch):
+    original = qonto_compatibility_profile()
+    other = replace(
+        original,
+        profile_id=uuid4(),
+        name="Anderes Profil",
+        import_source=BankImportSource("andere.bank"),
+    )
+    isolated_profiles.save((original, other))
+    path = _csv(tmp_path)
+    path.write_text(
+        "Transaction ID;Status;Settlement date (local);Counterparty name;Reference;"
+        "Total amount (incl. VAT);Currency;Andere_ID\n"
+        "TEST-001;completed;16.11.2026;Bürobedarf GmbH;Büromaterial;"
+        "-119,00;EUR;NEU-001\n",
+        encoding="utf-8",
+    )
+    wizard = _wizard(
+        tmp_path,
+        isolated_profiles,
+        profile=original,
+        edit_mapping=True,
+        persist_profile=True,
+        path=path,
+    )
+    _go_to_review(wizard)
+    wizard.back()
+    wizard._bindings["external_transaction_id"].setCurrentIndex(
+        wizard._bindings["external_transaction_id"].findData("Andere_ID")
+    )
+    wizard.next()
+    assert wizard.currentId() == 2
+    wizard.next()
+    assert wizard.currentId() == 3
+    wizard._name.setText("Bankprofil Kopie")
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
+    )
+
+    wizard._save_new_button.click()
+
+    saved_original, saved_other, copied = isolated_profiles.load()
+    assert saved_original == original
+    assert saved_other == other
+    assert copied.profile_id != original.profile_id
+    assert copied.name == "Bankprofil Kopie"
+    assert copied.import_source == original.import_source
+    assert copied.columns.external_transaction_id.column == "Andere_ID"
+    wizard.close()
+
+
+def test_unsaved_profile_changes_require_discard_confirmation(tmp_path, isolated_profiles, monkeypatch):
+    profile = qonto_compatibility_profile()
+    isolated_profiles.save((profile,))
+    before = isolated_profiles.path.read_bytes()
+    wizard = _wizard(
+        tmp_path,
+        isolated_profiles,
+        profile=profile,
+        edit_mapping=True,
+        persist_profile=True,
+    )
+    wizard._positive.setCurrentIndex(wizard._positive.findData("outflow"))
+    answers = iter(
+        (QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes)
+    )
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args, **_kwargs: next(answers))
+
+    wizard.close()
+    assert wizard.isVisible()
+    assert isolated_profiles.path.read_bytes() == before
+    wizard.close()
+    assert not wizard.isVisible()
+    assert isolated_profiles.path.read_bytes() == before
 
 
 def test_mapping_changes_clear_preview_and_back_navigation_keeps_inputs(tmp_path, isolated_profiles):
@@ -659,11 +848,11 @@ def test_id_mapping_change_and_new_source_require_confirmation(tmp_path, isolate
     assert edited.transactions[0].external_transaction_id == 'NEU-1'
     edited.next()
     monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **kw: warnings.append(a[2]) or QMessageBox.StandardButton.No)
-    edited.button(QWizard.WizardButton.FinishButton).click()
+    edited._save_existing_button.click()
     assert edited.profile is None and 'erneut buchbar' in warnings[-1]
     assert isolated_profiles.load()[-1] == saved
     monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **kw: QMessageBox.StandardButton.Yes)
-    edited.button(QWizard.WizardButton.FinishButton).click()
+    edited._save_existing_button.click()
     assert edited.profile.import_source == saved.import_source
     edited.close()
 
@@ -675,11 +864,11 @@ def test_changed_file_and_failed_save_never_finish(tmp_path, isolated_profiles, 
     wizard.next()
     original_save = isolated_profiles.save
     monkeypatch.setattr(isolated_profiles, 'save', lambda *a: (_ for _ in ()).throw(CsvImportProfileError('Nicht schreibbar')))
-    wizard.button(QWizard.WizardButton.FinishButton).click()
+    wizard._save_existing_button.click()
     assert wizard.profile is None and 'Nicht schreibbar' in wizard._error.toPlainText()
     monkeypatch.setattr(isolated_profiles, 'save', original_save)
     wizard._csv_path.write_text(wizard._csv_path.read_text().replace('TEST-001', 'VERAENDERT'))
-    wizard.button(QWizard.WizardButton.FinishButton).click()
+    wizard._save_existing_button.click()
     assert wizard.profile is None and not wizard.transactions
     assert 'seit der Vorschau geändert' in wizard._error.toPlainText()
     wizard.close()
@@ -830,11 +1019,13 @@ def test_checkbox_changes_only_current_import_and_never_saves(tmp_path, isolated
             assert wizard.currentId() == 1
             wizard._positive.setCurrentIndex(wizard._positive.findData('outflow'))
             wizard.next()
-            assert wizard.currentId() == 2 and wizard.nextId() == -1
+            assert wizard.currentId() == 2 and wizard.nextId() == 3
             assert wizard.transactions[0].amount == Decimal('119.00')
-            wizard.button(QWizard.WizardButton.FinishButton).click()
+            wizard.next()
+            assert wizard.currentId() == 3
+            wizard._temporary_button.click()
             assert wizard.profile.import_source == profile.import_source
-            assert wizard.visitedIds() == [0, 1, 2]
+            assert wizard.visitedIds() == [0, 1, 2, 3]
             results.append(True)
         except Exception as exc:
             results.append(exc)
@@ -871,7 +1062,8 @@ def test_saved_profile_error_offers_temporary_correction_without_partial_import(
     assert len(wizard.transactions) == 1
     warnings = []
     monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **kw: warnings.append(a[2]) or QMessageBox.StandardButton.No)
-    wizard.button(QWizard.WizardButton.FinishButton).click()
+    wizard.next()
+    wizard._temporary_button.click()
     assert wizard.profile is None and 'erneut buchbar' in warnings[-1]
     monkeypatch.setattr(QMessageBox, 'warning', lambda *a, **kw: QMessageBox.StandardButton.Yes)
     wizard.button(QWizard.WizardButton.FinishButton).click()

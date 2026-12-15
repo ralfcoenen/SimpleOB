@@ -6,9 +6,8 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QFontMetrics, QKeyEvent
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
     QCompleter,
     QHBoxLayout,
@@ -30,6 +29,11 @@ from simpleob.domain.booking import Booking
 from simpleob.domain.booking_line import BookingLine
 from simpleob.domain.entry_side import EntrySide
 from simpleob.domain.money import ZERO
+from simpleob.ui_qt.account_number_entry import (
+    AccountNumberEntry,
+    resolve_account,
+    unique_accounts_by_number,
+)
 
 
 @dataclass(slots=True)
@@ -67,7 +71,7 @@ class BookingFrame(QWidget):
     ) -> None:
         super().__init__(parent)
 
-        self._accounts = accounts
+        self._accounts = unique_accounts_by_number(accounts)
         self._equity_contribution_account_numbers = (
             equity_contribution_account_numbers
         )
@@ -76,12 +80,9 @@ class BookingFrame(QWidget):
 
         self._accounts_by_display_name = {
             self._account_display_name(account): account
-            for account in accounts
+            for account in self._accounts
         }
-        self._account_display_names = tuple(
-            self._accounts_by_display_name
-        )
-
+        self._account_display_names = tuple(self._accounts_by_display_name)
         self._rows: list[_BookingRow] = []
 
         self._create_ui()
@@ -286,10 +287,10 @@ class BookingFrame(QWidget):
         old_accounts_by_number = {
             account.number: account for account in self._accounts
         }
-        self._accounts = accounts
+        self._accounts = unique_accounts_by_number(accounts)
         self._accounts_by_display_name = {
             self._account_display_name(account): account
-            for account in accounts
+            for account in self._accounts
         }
         self._account_display_names = tuple(self._accounts_by_display_name)
         self._equity_contribution_account_numbers = (
@@ -301,26 +302,18 @@ class BookingFrame(QWidget):
             old_account = old_accounts_by_display_name.get(old_text)
             if old_account is None:
                 old_account = old_accounts_by_number.get(old_text.strip())
-            completer = QCompleter(
-                self._account_display_names,
-                row.account_entry,
+            row.account_entry.set_accounts(self._accounts)
+            row.completer = row.account_entry.completer()
+            row.completer.activated.connect(
+                lambda text, booking_row=row:
+                self._on_completion_activated(booking_row, text)
             )
-            completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-            completer.setFilterMode(Qt.MatchFlag.MatchContains)
-            completer.setCompletionMode(
-                QCompleter.CompletionMode.PopupCompletion
-            )
-            completer.setMaxVisibleItems(12)
-            self._configure_account_completer_popup(
-                row.account_entry,
-                completer,
-            )
-            row.account_entry.setCompleter(completer)
-            row.completer = completer
+            row.completer.popup().installEventFilter(self)
+            row.completer.popup().viewport().installEventFilter(self)
             current_account = next(
                 (
                     account
-                    for account in accounts
+                    for account in self._accounts
                     if old_account is not None
                     and account.number == old_account.number
                 ),
@@ -339,28 +332,8 @@ class BookingFrame(QWidget):
         row_index = self._booking_table.rowCount()
         self._booking_table.insertRow(row_index)
 
-        account_entry = QLineEdit()
-
-        completer = QCompleter(
-            self._account_display_names,
-            account_entry,
-        )
-        completer.setCaseSensitivity(
-            Qt.CaseSensitivity.CaseInsensitive
-        )
-        completer.setFilterMode(
-            Qt.MatchFlag.MatchContains
-        )
-        completer.setCompletionMode(
-            QCompleter.CompletionMode.PopupCompletion
-        )
-        completer.setMaxVisibleItems(12)
-        self._configure_account_completer_popup(
-            account_entry,
-            completer,
-        )
-
-        account_entry.setCompleter(completer)
+        account_entry = AccountNumberEntry(self._accounts)
+        completer = account_entry.completer()
 
         name_item = QTableWidgetItem("")
         name_item.setFlags(
@@ -470,48 +443,6 @@ class BookingFrame(QWidget):
             lambda _checked=False, row=booking_row:
             self._remove_row(row)
         )
-
-    def _configure_account_completer_popup(
-        self,
-        account_entry: QLineEdit,
-        completer: QCompleter,
-    ) -> None:
-        """Gibt dem Konto-Popup Platz für Kontonummer und Kontoname."""
-
-        popup = completer.popup()
-        font_metrics = QFontMetrics(popup.font())
-        longest_entry_width = max(
-            (
-                font_metrics.horizontalAdvance(display_name)
-                for display_name in self._account_display_names
-            ),
-            default=0,
-        )
-        vertical_scrollbar_width = (
-            popup.verticalScrollBar().sizeHint().width()
-        )
-        desired_width = max(
-            450,
-            longest_entry_width
-            + vertical_scrollbar_width
-            + popup.frameWidth() * 2
-            + 16,
-        )
-
-        screen = account_entry.screen() or QApplication.primaryScreen()
-        if screen is not None:
-            available_width = max(
-                1,
-                screen.availableGeometry().width() - 4,
-            )
-            desired_width = min(desired_width, available_width)
-            popup.setMaximumWidth(available_width)
-
-        popup.setMinimumWidth(desired_width)
-        popup.setHorizontalScrollBarPolicy(
-            Qt.ScrollBarPolicy.ScrollBarAsNeeded
-        )
-        popup.setTextElideMode(Qt.TextElideMode.ElideNone)
 
     def _create_amount_entry(self) -> QLineEdit:
         """Erzeugt ein Betragsfeld für Soll oder Haben."""
@@ -1231,41 +1162,7 @@ class BookingFrame(QWidget):
         value: str,
     ) -> Account | None:
         """Ermittelt eindeutig das ausgewählte Konto."""
-
-        normalized = value.strip()
-
-        if not normalized:
-            return None
-
-        direct_match = self._accounts_by_display_name.get(
-            normalized
-        )
-
-        if direct_match is not None:
-            return direct_match
-
-        number_matches = tuple(
-            account
-            for account in self._accounts
-            if account.number == normalized
-        )
-
-        if len(number_matches) == 1:
-            return number_matches[0]
-
-        search_value = normalized.casefold()
-
-        text_matches = tuple(
-            account
-            for account in self._accounts
-            if search_value
-            in self._account_display_name(account).casefold()
-        )
-
-        if len(text_matches) == 1:
-            return text_matches[0]
-
-        return None
+        return resolve_account(self._accounts, value)
 
     def _clear(self) -> None:
         """Leert die Buchung für die nächste Erfassung."""

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -27,7 +28,7 @@ from PySide6.QtWidgets import (
 
 from simpleob.amount_input import format_german_amount
 from simpleob.domain.account import Account
-from simpleob.domain.account_display import account_display_name
+from simpleob.domain.account_display import account_display_name, account_name_with_role
 from simpleob.domain.bank_booking_proposal import (
     BankBookingProposal,
     CounterBookingLineProposal,
@@ -44,8 +45,22 @@ from simpleob.services.csv_import_profile_store import (
     CsvImportProfileError,
     CsvImportProfileStore,
 )
+from simpleob.ui_qt.account_number_entry import (
+    AccountNumberEntry,
+    unique_accounts_by_number,
+)
 from simpleob.ui_qt.booking_frame import BookingFrame
 from simpleob.ui_qt.csv_import_profile_dialog import CsvImportProfileDialog
+
+
+def _set_comfortable_minimum_height(
+    widget: QWidget,
+    *,
+    minimum: int = 28,
+) -> None:
+    """Hält Eingaben und Schaltflächen mindestens so hoch wie ihre native Darstellung."""
+
+    widget.setMinimumHeight(max(minimum, widget.sizeHint().height()))
 
 
 class CounterBookingLinesDialog(QDialog):
@@ -122,16 +137,36 @@ class CounterBookingLinesDialog(QDialog):
     def _append_line(self, account_number: str | None, amount: str) -> None:
         row = self._table.rowCount()
         self._table.insertRow(row)
-        account_combo = QComboBox()
-        account_combo.addItem("Konto auswählen …", None)
-        for account in sorted(self._accounts, key=lambda item: item.number):
-            account_combo.addItem(account_display_name(account), account.number)
+        account_entry = AccountNumberEntry(self._accounts)
+        _set_comfortable_minimum_height(account_entry)
         if account_number is not None:
-            selected = account_combo.findData(account_number)
-            if selected >= 0:
-                account_combo.setCurrentIndex(selected)
-        account_combo.currentIndexChanged.connect(self._refresh_totals)
-        self._table.setCellWidget(row, 0, account_combo)
+            account_entry.setText(account_number)
+        account_name = QLabel()
+        account_name.setText(
+            account_name_with_role(account_entry.account)
+            if account_entry.account is not None
+            else ""
+        )
+        account_entry.textChanged.connect(
+            lambda _text, entry=account_entry, label=account_name:
+            self._refresh_account_name(entry, label)
+        )
+        account_holder = QWidget()
+        account_holder.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Minimum,
+        )
+        account_layout = QVBoxLayout(account_holder)
+        account_layout.setContentsMargins(0, 0, 0, 0)
+        account_layout.setSpacing(0)
+        account_name.setToolTip(
+            account_display_name(account_entry.account)
+            if account_entry.account is not None
+            else ""
+        )
+        account_layout.addWidget(account_entry)
+        account_layout.addWidget(account_name)
+        self._table.setCellWidget(row, 0, account_holder)
 
         amount_edit = self._amount_entry_factory()
         amount_edit.setText(amount)
@@ -145,11 +180,26 @@ class CounterBookingLinesDialog(QDialog):
         self._table.setCellWidget(row, 1, amount_edit)
 
         remove_button = QPushButton("Entfernen")
-        state = {"account": account_combo, "amount": amount_edit, "remove": remove_button}
+        _set_comfortable_minimum_height(remove_button)
+        state = {
+            "account": account_entry,
+            "account_name": account_name,
+            "amount": amount_edit,
+            "remove": remove_button,
+        }
         remove_button.clicked.connect(lambda _checked=False, item=state: self._remove_line(item))
         self._table.setCellWidget(row, 2, remove_button)
+        self._table.setRowHeight(
+            row,
+            max(60, account_holder.sizeHint().height() + 4),
+        )
         self._rows.append(state)
         self._refresh_totals()
+
+    @staticmethod
+    def _refresh_account_name(entry: AccountNumberEntry, label: QLabel) -> None:
+        account = entry.account
+        label.setText(account_name_with_role(account) if account is not None else "")
 
     def _add_line(self) -> None:
         remaining = self._bank_amount - self._current_total()
@@ -184,8 +234,14 @@ class CounterBookingLinesDialog(QDialog):
         if not self._rows:
             errors.append("Mindestens eine Gegenbuchungszeile ist erforderlich.")
         for index, state in enumerate(self._rows, start=1):
-            if state["account"].currentData() is None:
-                errors.append(f"Für Gegenzeile {index} wurde kein Konto ausgewählt.")
+            account_entry = state["account"]
+            if account_entry.account is None:
+                value = account_entry.text().strip()
+                errors.append(
+                    f"Unbekannte Kontonummer in Gegenzeile {index}: {value}."
+                    if value
+                    else f"Für Gegenzeile {index} wurde kein Konto ausgewählt."
+                )
             try:
                 amount = _parse_amount_entry(state["amount"])
             except ValueError:
@@ -209,7 +265,7 @@ class CounterBookingLinesDialog(QDialog):
             return
         self._counter_lines = tuple(
             CounterBookingLineProposal(
-                state["account"].currentData(),
+                state["account"].account.number,
                 _parse_amount_entry(state["amount"]),
             )
             for state in self._rows
@@ -242,17 +298,29 @@ class BankTransactionImportDialog(QDialog):
         self._profile_store = profile_store if profile_store is not None else CsvImportProfileStore()
         self._profiles = self._profile_store.load()
         self._csv_path: Path | None = None
-        self._accounts = tuple(account for account in accounts if account.is_active)
+        self._accounts = tuple(
+            account
+            for account in unique_accounts_by_number(accounts)
+            if account.is_active
+        )
         self._amount_entry_factory = amount_entry_factory
         self._account_by_number = {account.number: account for account in self._accounts}
-        self._bank_account_numbers = bank_account_numbers
+        self._bank_accounts = unique_accounts_by_number(
+            tuple(
+                self._account_by_number[number]
+                for number in bank_account_numbers
+                if number in self._account_by_number
+            )
+        )
         self._duplicate_lookup = duplicate_lookup
         self._post_proposal = post_proposal
         self._journal = tuple(journal)
         self._proposals: dict[int, BankBookingProposal] = {}
         self._transactions: dict[int, BankTransaction] = {}
         self._row_blocked_reasons: dict[int, str] = {}
-        self._counter_combos: dict[int, QComboBox] = {}
+        self._counter_entries: dict[int, AccountNumberEntry] = {}
+        self._counter_account_names: dict[int, QLabel] = {}
+        self._counter_account_errors: dict[int, str] = {}
         self._counter_summary_labels: dict[int, QLabel] = {}
         self._counter_split_buttons: dict[int, QPushButton] = {}
         self._errors: tuple[str, ...] = ()
@@ -286,15 +354,16 @@ class BankTransactionImportDialog(QDialog):
 
         bank_row = QHBoxLayout()
         bank_row.addWidget(QLabel("Bank-Sachkonto:"))
-        self._bank_account_combo = QComboBox()
-        self._bank_account_combo.addItem("Bitte auswählen", None)
-        for number in sorted(bank_account_numbers):
-            account = self._account_by_number.get(number)
-            if account is not None:
-                self._bank_account_combo.addItem(account_display_name(account), number)
-        self._bank_account_combo.currentIndexChanged.connect(self._bank_account_changed)
-        bank_row.addWidget(self._bank_account_combo, 1)
+        self._bank_account_entry = AccountNumberEntry(self._bank_accounts)
+        self._bank_account_entry.setPlaceholderText("Kontonummer eingeben oder auswählen")
+        self._bank_account_name = QLabel()
+        bank_row.addWidget(self._bank_account_entry)
+        bank_row.addWidget(self._bank_account_name, 1)
         layout.addLayout(bank_row)
+        self._bank_account_error = QLabel()
+        self._bank_account_error.setStyleSheet("color: #9b1c1c;")
+        layout.addWidget(self._bank_account_error)
+        self._bank_account_entry.textChanged.connect(self._bank_account_changed)
 
         self._summary = QLabel("Noch keine Umsätze eingelesen.")
         self._summary.setWordWrap(True)
@@ -332,6 +401,7 @@ class BankTransactionImportDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self._profile_combo.currentIndexChanged.connect(self._profile_changed)
+        self._bank_account_changed()
         self._profile_changed()
 
     @property
@@ -350,7 +420,9 @@ class BankTransactionImportDialog(QDialog):
         self._proposals.clear()
         self._transactions.clear()
         self._row_blocked_reasons.clear()
-        self._counter_combos.clear()
+        self._counter_entries.clear()
+        self._counter_account_names.clear()
+        self._counter_account_errors.clear()
         self._counter_summary_labels.clear()
         self._counter_split_buttons.clear()
         self._errors = ()
@@ -493,7 +565,10 @@ class BankTransactionImportDialog(QDialog):
                     if not str(duplicate_id).startswith("Prüfung fehlgeschlagen:"):
                         duplicate_count += 1
             if proposal is not None:
-                proposal.bank_account_number = self._bank_account_combo.currentData()
+                bank_account = self._bank_account_entry.account
+                proposal.bank_account_number = (
+                    bank_account.number if bank_account is not None else None
+                )
                 self._proposals[row] = proposal
             self._add_row(row, transaction, proposal, duplicate_id)
 
@@ -548,29 +623,26 @@ class BankTransactionImportDialog(QDialog):
         self._set_text(row, 9, transaction.transaction_status)
         self._set_text(row, 10, transaction.transaction_date.isoformat() if transaction.transaction_date else "")
 
-        contra = QComboBox()
-        contra.addItem("Konto auswählen …", None)
-        contra_accounts = sorted(
-            self._accounts,
-            key=lambda account: account.number,
-        )
-        for account in contra_accounts:
-            contra.addItem(account_display_name(account), account.number)
-        contra.setMinimumHeight(20)
+        contra = AccountNumberEntry(self._accounts)
+        contra.setPlaceholderText("Gegenkonto eingeben oder auswählen")
+        _set_comfortable_minimum_height(contra)
         contra.setEnabled(selectable)
+        account_name = QLabel()
         if proposal is not None and proposal.counter_lines:
             initial_account = proposal.counter_lines[0].account_number
             if initial_account is not None:
-                index = contra.findData(initial_account)
-                if index >= 0:
-                    contra.setCurrentIndex(index)
+                contra.setText(initial_account)
+                if contra.account is not None:
+                    account_name.setText(account_name_with_role(contra.account))
         if proposal is not None:
-            self._counter_combos[row] = contra
-            contra.currentIndexChanged.connect(
-                lambda _index, item=proposal, combo=contra, row_index=row:
-                self._edit_counter_account(item, combo, row_index)
+            self._counter_entries[row] = contra
+            self._counter_account_names[row] = account_name
+            contra.textChanged.connect(
+                lambda _text, item=proposal, entry=contra, row_index=row:
+                self._edit_counter_account(item, entry, row_index)
             )
         split_button = QPushButton("Aufteilen …")
+        _set_comfortable_minimum_height(split_button, minimum=30)
         split_button.setEnabled(selectable)
         if proposal is not None:
             split_button.clicked.connect(
@@ -583,17 +655,40 @@ class BankTransactionImportDialog(QDialog):
         if proposal is not None:
             self._counter_summary_labels[row] = summary
         contra_layout = QVBoxLayout()
+        contra_layout.setContentsMargins(2, 2, 2, 2)
+        contra_layout.setSpacing(3)
         first_line_layout = QHBoxLayout()
-        first_line_layout.addWidget(contra, 1)
+        first_line_layout.setContentsMargins(0, 0, 0, 0)
+        first_line_layout.setSpacing(6)
+        account_layout = QHBoxLayout()
+        account_layout.setContentsMargins(0, 0, 0, 0)
+        account_layout.setSpacing(6)
+        account_name.setSizePolicy(
+            QSizePolicy.Policy.Ignored,
+            QSizePolicy.Policy.Preferred,
+        )
+        account_name.setToolTip(
+            account_display_name(contra.account) if contra.account is not None else ""
+        )
+        account_layout.addWidget(contra)
+        account_layout.addWidget(account_name, 1)
+        account_holder = QWidget()
+        account_holder.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Minimum,
+        )
+        account_holder.setLayout(account_layout)
+        first_line_layout.addWidget(account_holder, 1)
         first_line_layout.addWidget(split_button)
         contra_layout.addLayout(first_line_layout)
         contra_layout.addWidget(summary)
         contra_holder = QWidget()
+        contra_holder.setSizePolicy(
+            QSizePolicy.Policy.Expanding,
+            QSizePolicy.Policy.Minimum,
+        )
         contra_holder.setLayout(contra_layout)
         self._table.setCellWidget(row, 5, contra_holder)
-        # The cell contains a combo, a button and a status label in a vertical
-        # layout; QTableWidget's default 30 px section clips them to a few px.
-        self._table.setRowHeight(row, 76)
 
         description = QLineEdit(proposal.description if proposal is not None else "")
         description.setEnabled(selectable)
@@ -618,6 +713,11 @@ class BankTransactionImportDialog(QDialog):
         self._set_text(row, 7, reason)
         self._refresh_counter_display(row)
         self._refresh_row_status(row)
+        required_height = contra_holder.sizeHint().height() + 6
+        self._table.setRowHeight(
+            row,
+            max(60, required_height),
+        )
 
     def _refresh_row_status(self, row: int) -> None:
         proposal = self._proposals.get(row)
@@ -632,6 +732,9 @@ class BankTransactionImportDialog(QDialog):
         )
         if difference != Decimal("0.00"):
             reason += f" Aufteilungsdifferenz: {format_german_amount(difference)} €."
+        account_error = self._counter_account_errors.get(row)
+        if account_error:
+            reason += f" {account_error}"
         if self._may_match_manual_booking(row):
             reason += "; mögliche manuelle Doppelbuchung prüfen"
         self._set_text(row, 7, reason)
@@ -643,17 +746,33 @@ class BankTransactionImportDialog(QDialog):
         self._update_post_enabled()
 
     def _edit_counter_account(
-        self, proposal: BankBookingProposal, combo: QComboBox, row: int
+        self, proposal: BankBookingProposal, entry: AccountNumberEntry, row: int
     ) -> None:
+        account = entry.account
+        account_number = account.number if account is not None else None
+        name_label = self._counter_account_names[row]
+        name_label.setText(
+            account_name_with_role(account) if account is not None else ""
+        )
+        name_label.setToolTip(
+            account_display_name(account) if account is not None else ""
+        )
+        self._counter_account_errors.pop(row, None)
+        if account_number is None and entry.text().strip():
+            self._counter_account_errors[row] = (
+                f"Unbekannte Kontonummer: {entry.text().strip()}."
+            )
         existing = proposal.counter_lines
         if existing:
             proposal.counter_lines = (
-                CounterBookingLineProposal(combo.currentData(), existing[0].amount),
+                CounterBookingLineProposal(account_number, existing[0].amount),
                 *existing[1:],
             )
         else:
             proposal.counter_lines = (
-                CounterBookingLineProposal(combo.currentData(), abs(proposal.transaction.amount)),
+                CounterBookingLineProposal(
+                    account_number, abs(proposal.transaction.amount)
+                ),
             )
         self._refresh_counter_display(row)
         self._refresh_row_status(row)
@@ -669,11 +788,10 @@ class BankTransactionImportDialog(QDialog):
         if dialog.exec() != QDialog.DialogCode.Accepted or dialog.counter_lines is None:
             return
         proposal.counter_lines = dialog.counter_lines
-        combo = self._counter_combos[row]
-        combo.blockSignals(True)
+        entry = self._counter_entries[row]
         first_account = proposal.counter_lines[0].account_number
-        combo.setCurrentIndex(combo.findData(first_account) if first_account else 0)
-        combo.blockSignals(False)
+        entry.setText(first_account or "")
+        self._edit_counter_account(proposal, entry, row)
         self._refresh_counter_display(row)
         self._refresh_row_status(row)
 
@@ -699,7 +817,8 @@ class BankTransactionImportDialog(QDialog):
 
     def _may_match_manual_booking(self, row: int) -> bool:
         transaction = self._transactions[row]
-        bank_number = self._bank_account_combo.currentData()
+        bank_account = self._bank_account_entry.account
+        bank_number = bank_account.number if bank_account is not None else None
         if not bank_number:
             return False
         proposal = self._proposals.get(row)
@@ -718,8 +837,18 @@ class BankTransactionImportDialog(QDialog):
                 return True
         return False
 
-    def _bank_account_changed(self, _index: int) -> None:
-        account_number = self._bank_account_combo.currentData()
+    def _bank_account_changed(self, *_args) -> None:
+        account = self._bank_account_entry.account
+        account_number = account.number if account is not None else None
+        self._bank_account_name.setText(
+            account_name_with_role(account) if account is not None else ""
+        )
+        value = self._bank_account_entry.text().strip()
+        self._bank_account_error.setText(
+            f"Unbekannte oder nicht zulässige Bankkontonummer: {value}."
+            if value and account is None
+            else ""
+        )
         for row, proposal in self._proposals.items():
             proposal.bank_account_number = account_number
             self._refresh_row_status(row)
@@ -775,7 +904,7 @@ class BankTransactionImportDialog(QDialog):
             )
 
     def _update_post_enabled(self) -> None:
-        bank_selected = self._bank_account_combo.currentData() is not None
+        bank_selected = self._bank_account_entry.account is not None
         has_selected = any(
             (checkbox := self._checkbox(row)) is not None
             and checkbox.isChecked()

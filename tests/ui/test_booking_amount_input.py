@@ -158,3 +158,20 @@ def test_booking_is_saved_only_when_booking_transfer_succeeds() -> None:
     assert len(received) == 1
     frame.close()
     invalid_frame.close()
+
+
+def test_unknown_and_incomplete_numeric_account_numbers_are_rejected() -> None:
+    _app()
+    frame = _frame()
+    row = frame._rows[0]
+
+    row.account_entry.setText("12")
+    assert frame._resolve_account(row.account_entry.text()) is None
+    assert row.name_item.text() == ""
+    assert not frame._booking_button.isEnabled()
+
+    row.account_entry.setText("9999")
+    assert frame._resolve_account(row.account_entry.text()) is None
+    assert row.name_item.text() == ""
+    assert not frame._booking_button.isEnabled()
+    frame.close()

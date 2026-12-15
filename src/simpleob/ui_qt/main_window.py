@@ -98,6 +98,7 @@ from simpleob.ui_qt.account_configuration_dialog import (
     AccountConfigurationDialog,
 )
 from simpleob.ui_qt.account_editor_dialog import AccountEditorDialog
+from simpleob.ui_qt.account_number_entry import unique_accounts_by_number
 from simpleob.ui_qt.account_table_helpers import (
     AccountNumberTableWidgetItem,
     select_account_row,
@@ -2092,14 +2093,9 @@ class MainWindow(QMainWindow):
             self._closing_accounts.loss_account,
         }
 
-        manual_bookable_accounts = tuple(
-            account
-            for account in self._accounts
-            if (
-                account.is_active
-                and account.number
-                not in technical_account_numbers
-            )
+        manual_bookable_accounts = self._bookable_accounts_for_entry(
+            accounts=self._accounts,
+            excluded_account_numbers=technical_account_numbers,
         )
 
         self._booking_frame_container = QWidget()
@@ -2143,6 +2139,34 @@ class MainWindow(QMainWindow):
         layout.addStretch()
 
         self._update_editing_state()
+
+    def _bookable_accounts_for_entry(
+        self,
+        *,
+        accounts: tuple[Account, ...],
+        excluded_account_numbers: set[str],
+    ) -> tuple[Account, ...]:
+        """Führt Kontenrahmen und Personenkonten für Buchungseingaben zusammen."""
+
+        available_accounts = list(accounts)
+        repository = getattr(self, "_person_account_repository", None)
+        if repository is not None:
+            person_accounts = repository.list_for_company(
+                company_id=self._context.company.company_id
+            )
+            available_accounts.extend(
+                person_account.account
+                for person_account in person_accounts
+            )
+
+        return tuple(
+            account
+            for account in unique_accounts_by_number(
+                tuple(available_accounts)
+            )
+            if account.is_active
+            and account.number not in excluded_account_numbers
+        )
 
     def _update_editing_state(self) -> None:
         """Aktualisiert den Bearbeitungszustand des Geschäftsjahres."""
@@ -5900,11 +5924,9 @@ class MainWindow(QMainWindow):
                 control_accounts.profit_account,
                 control_accounts.loss_account,
             }
-            manual_bookable_accounts = tuple(
-                account
-                for account in accounts
-                if account.is_active
-                and account.number not in technical_account_numbers
+            manual_bookable_accounts = self._bookable_accounts_for_entry(
+                accounts=accounts,
+                excluded_account_numbers=technical_account_numbers,
             )
             self._booking_frame.update_accounts(
                 accounts=manual_bookable_accounts,

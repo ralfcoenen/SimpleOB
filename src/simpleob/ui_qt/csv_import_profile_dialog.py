@@ -181,6 +181,9 @@ class CsvImportProfileDialog(QWizard):
         self._profiles = tuple(profiles) if profiles is not None else self._store.load()
         self._persist_profile = persist_profile
         self._original = None
+        self._applying_profile = False
+        self._profile_dirty = False
+        self._discard_confirmed = False
         self._source_manually_set = False
         self._updating_source = False
         self._profile_id = uuid4()
@@ -496,8 +499,8 @@ class CsvImportProfileDialog(QWizard):
     def _make_save_page(self):
         layout = self._page(
             3,
-            "Profil speichern",
-            "Speichern Sie die geprüften Einstellungen für spätere Importe. Anschließend wählen Sie im Bankimport Konten und bestätigen die Buchungen.",
+            "Speicheroptionen",
+            "Wählen Sie, ob diese Zuordnung nur für den aktuellen Import gilt oder dauerhaft als Profil gespeichert wird.",
             scroll=True,
         )
         form = QFormLayout()
@@ -524,10 +527,24 @@ class CsvImportProfileDialog(QWizard):
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         layout.addWidget(self._settings_summary)
+        actions = QVBoxLayout()
+        self._temporary_button = QPushButton(
+            "Änderungen nur für diesen Import übernehmen"
+        )
+        self._temporary_button.clicked.connect(self._finish_without_saving)
+        self._save_existing_button = QPushButton("Profiländerungen speichern")
+        self._save_existing_button.clicked.connect(self._save_existing_profile)
+        self._save_new_button = QPushButton("Als neues Profil speichern")
+        self._save_new_button.clicked.connect(self._save_new_profile)
+        actions.addWidget(self._temporary_button)
+        actions.addWidget(self._save_existing_button)
+        actions.addWidget(self._save_new_button)
+        layout.addLayout(actions)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
 
     def _connect_changes(self):
         self._name.textChanged.connect(self._suggest_source)
+        self._name.textChanged.connect(self._mark_profile_dirty)
         self._source.editTextChanged.connect(self._source_edited)
         self._source.activated.connect(self._source_edited)
         self._profile_combo.currentIndexChanged.connect(self._apply_profile)
@@ -545,8 +562,8 @@ class CsvImportProfileDialog(QWizard):
         ):
             combo.currentIndexChanged.connect(self._mapping_changed)
         self._assume_settled.toggled.connect(self._mapping_changed)
-        self._case_sensitive.toggled.connect(self._invalidate)
-        self._status_table.itemChanged.connect(self._invalidate)
+        self._case_sensitive.toggled.connect(self._mapping_changed)
+        self._status_table.itemChanged.connect(self._status_edited)
 
     @staticmethod
     def _select(combo, value, label=None):
@@ -557,6 +574,7 @@ class CsvImportProfileDialog(QWizard):
         combo.setCurrentIndex(index)
 
     def _apply_profile(self, *_args):
+        self._applying_profile = True
         self._original = self._profile_combo.currentData()
         p = self._original or qonto_compatibility_profile()
         self._profile_id = p.profile_id if self._original else uuid4()
@@ -605,12 +623,19 @@ class CsvImportProfileDialog(QWizard):
         )
         self._file_settings_changed()
         self._update_mapping_controls()
+        self._profile_dirty = False
+        self._applying_profile = False
         self._update_flow()
+
+    def _mark_profile_dirty(self, *_args):
+        if not self._applying_profile:
+            self._profile_dirty = True
 
     def _source_edited(self, *_args):
         if not self._updating_source:
             self._source_manually_set = True
             self._source.setToolTip("")
+            self._mark_profile_dirty()
 
     def _suggest_source(self, name):
         if self._original or self._source_manually_set or self._updating_source:
@@ -652,6 +677,7 @@ class CsvImportProfileDialog(QWizard):
         )
 
     def _file_settings_changed(self, *_args):
+        self._mark_profile_dirty()
         self._header_settings = None
         self._headers = ()
         self._column_names.clear()
@@ -669,6 +695,7 @@ class CsvImportProfileDialog(QWizard):
         self.page(2).completeChanged.emit()
 
     def _binding_changed(self, key):
+        self._mark_profile_dirty()
         combo = self._bindings[key]
         combo.setToolTip(combo.currentData() or "Keine Spalte zugeordnet")
         self._invalidate()
@@ -676,7 +703,12 @@ class CsvImportProfileDialog(QWizard):
             self._populate_status()
 
     def _mapping_changed(self, *_args):
+        self._mark_profile_dirty()
         self._update_mapping_controls()
+        self._invalidate()
+
+    def _status_edited(self, *_args):
+        self._mark_profile_dirty()
         self._invalidate()
 
     def _update_mapping_controls(self):
@@ -839,12 +871,13 @@ class CsvImportProfileDialog(QWizard):
             ]
         )
         combo.setCurrentIndex(max(0, combo.findData(target)))
-        combo.currentIndexChanged.connect(self._invalidate)
+        combo.currentIndexChanged.connect(self._status_edited)
         self._status_table.setCellWidget(row, 1, combo)
         self._invalidate()
 
     def _remove_status(self):
         self._status_table.removeRow(self._status_table.currentRow())
+        self._mark_profile_dirty()
         self._invalidate()
 
     def _populate_status(self):
@@ -884,7 +917,7 @@ class CsvImportProfileDialog(QWizard):
         name = self._bindings[key].currentData()
         return CsvColumn(name, self._required[key]) if name else None
 
-    def _build_profile(self, final=False):
+    def _build_profile(self, final=False, *, as_new=False):
         required = ["external_transaction_id", "booking_date", "currency"]
         required += (
             ["amount"]
@@ -950,7 +983,7 @@ class CsvImportProfileDialog(QWizard):
         if final and not name:
             raise ValueError("Bitte einen verständlichen Profilnamen eingeben.")
         profile = CsvImportProfile(
-            self._profile_id,
+            uuid4() if as_new else self._profile_id,
             name,
             source,
             self._delimiter_value(),
@@ -977,20 +1010,45 @@ class CsvImportProfileDialog(QWizard):
         return profile
 
     def _will_save_profile(self):
-        return self._original is None or self._persist_profile
+        return (
+            self._original is None
+            or self._persist_profile
+            or self._edit_mapping.isChecked()
+        )
 
     def _direct_import(self):
         return not self._will_save_profile() and not self._edit_mapping.isChecked()
 
     def _update_flow(self, *_args):
-        save = self._will_save_profile()
+        save_options = self._will_save_profile()
         self.page(0).setFinalPage(self._direct_import())
-        self.page(2).setFinalPage(not save)
+        self.page(2).setFinalPage(not save_options)
+        if self._original is None:
+            self.page(3).setTitle("Neues Profil speichern")
+            self.page(3).setSubTitle(
+                "Speichern Sie die geprüften Einstellungen unter einem neuen Namen für spätere Importe."
+            )
+        else:
+            self.page(3).setTitle("Speicheroptionen")
+            self.page(3).setSubTitle(
+                "Übernehmen Sie die Änderungen nur für diesen Import, aktualisieren Sie das ausgewählte Profil oder speichern Sie ein neues Profil."
+            )
         self.setButtonText(
             QWizard.WizardButton.FinishButton,
-            "Profil speichern und zum Bankimport" if save else "Zum Bankimport",
+            (
+                "Neues Profil speichern und zum Bankimport"
+                if self._original is None
+                else "Zum Bankimport ohne Speichern"
+            )
+            if save_options
+            else "Zum Bankimport",
         )
-        total = 4 if save else 3
+        self._temporary_button.setVisible(save_options and self._original is not None)
+        self._save_existing_button.setVisible(
+            save_options and self._original is not None
+        )
+        self._save_new_button.setVisible(save_options and self._original is not None)
+        total = 4 if save_options else 3
         for step, title in enumerate(
             ("CSV-Datei auswählen", "CSV-Spalten zuordnen", "Bankumsätze prüfen")
         ):
@@ -1098,6 +1156,8 @@ class CsvImportProfileDialog(QWizard):
                 if not self._will_save_profile():
                     return self._finish_import()
             elif step == 3:
+                if self._original is not None:
+                    return self._finish_import()
                 return self._save_profile()
             return True
         except (ValueError, OSError) as exc:
@@ -1215,6 +1275,7 @@ class CsvImportProfileDialog(QWizard):
         if (
             replace(
                 profile,
+                profile_id=self._checked_profile.profile_id,
                 name=self._checked_profile.name,
                 import_source=self._checked_profile.import_source,
             )
@@ -1256,8 +1317,39 @@ class CsvImportProfileDialog(QWizard):
         self.profile = profile
         return True
 
-    def _save_profile(self):
-        profile = self._build_profile(final=True)
+    def _finish_without_saving(self):
+        try:
+            if self._finish_import():
+                self._profile_dirty = False
+                self.accept()
+        except (ValueError, OSError) as exc:
+            self._show_error(str(exc))
+
+    def _save_new_profile(self):
+        try:
+            if self._save_profile(as_new=True):
+                self.accept()
+        except (ValueError, OSError) as exc:
+            self._show_error(str(exc))
+
+    def _save_existing_profile(self):
+        try:
+            if self._save_profile():
+                self.accept()
+        except (ValueError, OSError) as exc:
+            self._show_error(str(exc))
+
+    def _save_profile(self, *, as_new=False):
+        profile = self._build_profile(final=True, as_new=as_new)
+        if as_new:
+            if profile.name == self._original.name:
+                raise ValueError(
+                    "Bitte für ein neues Profil einen anderen Namen eingeben."
+                )
+            if any(p.name == profile.name for p in self._profiles):
+                raise ValueError(
+                    "Dieser Profilname ist bereits vergeben. Bitte einen anderen Namen eingeben."
+                )
         self._validate_checked_import(profile)
         latest = self._store.load()
         if latest != self._profiles:
@@ -1278,12 +1370,46 @@ class CsvImportProfileDialog(QWizard):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return False
-        updated = tuple(p for p in latest if p.profile_id != profile.profile_id) + (
-            profile,
-        )
+        if as_new or self._original is None:
+            updated = latest + (profile,)
+        else:
+            if not any(p.profile_id == profile.profile_id for p in latest):
+                raise CsvImportProfileError(
+                    "Das ausgewählte Profil ist nicht mehr vorhanden. Bitte den Assistenten erneut öffnen."
+                )
+            updated = tuple(
+                profile if p.profile_id == profile.profile_id else p for p in latest
+            )
         self._store.save(updated)
+        self._profiles = updated
         self.profile = profile
         self.transactions = tuple(
             replace(t, import_source=profile.import_source) for t in self.transactions
         )
+        self._profile_dirty = False
         return True
+
+    def _confirm_discard_changes(self):
+        if self._discard_confirmed or not self._profile_dirty:
+            return True
+        answer = QMessageBox.question(
+            self,
+            "Profiländerungen verwerfen?",
+            "Die Profil-Einstellungen wurden geändert und noch nicht dauerhaft gespeichert. Möchten Sie den Assistenten ohne Speichern verlassen?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._discard_confirmed = True
+            return True
+        return False
+
+    def reject(self):
+        if self._confirm_discard_changes():
+            super().reject()
+
+    def closeEvent(self, event):
+        if self._confirm_discard_changes():
+            super().closeEvent(event)
+        else:
+            event.ignore()
