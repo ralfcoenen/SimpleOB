@@ -328,24 +328,98 @@ def test_main_window_opens_separate_import_dialog(monkeypatch):
     assert calls[0]["bank_account_numbers"] == frozenset({"1200"})
 
 
-def _counter_dialog(lines):
+def _counter_dialog(lines, *, bank_amount=Decimal("119.00"), accounts=None):
     parent = QWidget()
+    available_accounts = _accounts() if accounts is None else accounts
     booking_frame = BookingFrame(
         parent=parent,
-        accounts=_accounts(),
+        accounts=available_accounts,
         equity_contribution_account_numbers=frozenset(),
         on_booking_created=lambda *_args: None,
     )
     dialog = CounterBookingLinesDialog(
         parent=parent,
-        bank_amount=Decimal("119.00"),
-        accounts=_accounts(),
+        bank_amount=bank_amount,
+        accounts=available_accounts,
         lines=lines,
         amount_entry_factory=booking_frame.create_amount_entry,
     )
     dialog._test_parent = parent
     dialog._test_booking_frame = booking_frame
     return dialog
+
+
+def _split_accounts():
+    return (
+        *_accounts(),
+        Account(
+            TemplateAccount("6855", "Nebenkosten des Geldverkehrs", AccountType.EXPENSE)
+        ),
+        Account(
+            TemplateAccount("1406", "Abziehbare Vorsteuer 19 %", AccountType.ASSET)
+        ),
+    )
+
+
+def test_counter_account_edit_refreshes_validation_and_ok_button():
+    dialog = _counter_dialog(
+        (
+            CounterBookingLineProposal("6855", Decimal("11.09")),
+            CounterBookingLineProposal(None, Decimal("2.11")),
+        ),
+        bank_amount=Decimal("13.20"),
+        accounts=_split_accounts(),
+    )
+    second = dialog._rows[1]
+
+    assert not dialog._buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
+    assert "Für Gegenzeile 2 wurde kein Konto ausgewählt." in dialog._validation_label.text()
+
+    second["account"].setText("1406")
+
+    assert second["account_name"].text() == "Abziehbare Vorsteuer 19 %"
+    assert dialog._validation_label.text() == ""
+    assert dialog._buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
+    dialog.close()
+
+
+def test_counter_account_completion_refreshes_validation():
+    dialog = _counter_dialog(
+        (
+            CounterBookingLineProposal("6855", Decimal("11.09")),
+            CounterBookingLineProposal(None, Decimal("2.11")),
+        ),
+        bank_amount=Decimal("13.20"),
+        accounts=_split_accounts(),
+    )
+    second = dialog._rows[1]["account"]
+    account = next(account for account in dialog._accounts if account.number == "1406")
+
+    second.completer().activated.emit(account_display_name(account))
+
+    assert second.text() == "1406"
+    assert dialog._validation_label.text() == ""
+    assert dialog._buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
+    dialog.close()
+
+
+def test_removing_counter_account_invalidates_split_immediately():
+    dialog = _counter_dialog(
+        (
+            CounterBookingLineProposal("6855", Decimal("11.09")),
+            CounterBookingLineProposal("1406", Decimal("2.11")),
+        ),
+        bank_amount=Decimal("13.20"),
+        accounts=_split_accounts(),
+    )
+    second = dialog._rows[1]
+    assert dialog._validation_label.text() == ""
+
+    second["account"].clear()
+
+    assert "Für Gegenzeile 2 wurde kein Konto ausgewählt." in dialog._validation_label.text()
+    assert not dialog._buttons.button(QDialogButtonBox.StandardButton.Ok).isEnabled()
+    dialog.close()
 
 
 def test_counter_line_dialog_adds_and_removes_rows():

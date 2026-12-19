@@ -149,7 +149,7 @@ class CounterBookingLinesDialog(QDialog):
         )
         account_entry.textChanged.connect(
             lambda _text, entry=account_entry, label=account_name:
-            self._refresh_account_name(entry, label)
+            self._refresh_account_field(entry, label)
         )
         account_holder = QWidget()
         account_holder.setSizePolicy(
@@ -200,6 +200,12 @@ class CounterBookingLinesDialog(QDialog):
     def _refresh_account_name(entry: AccountNumberEntry, label: QLabel) -> None:
         account = entry.account
         label.setText(account_name_with_role(account) if account is not None else "")
+
+    def _refresh_account_field(
+        self, entry: AccountNumberEntry, label: QLabel
+    ) -> None:
+        self._refresh_account_name(entry, label)
+        self._refresh_totals()
 
     def _add_line(self) -> None:
         remaining = self._bank_amount - self._current_total()
