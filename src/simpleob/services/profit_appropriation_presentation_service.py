@@ -12,6 +12,10 @@ from simpleob.domain.accounting_control_accounts import (
 from simpleob.domain.balance_sheet_account_contribution import (
     BalanceSheetAccountContribution,
 )
+from simpleob.domain.balance_sheet_presentation_contribution import (
+    BalanceSheetPresentationContribution,
+    BalanceSheetPresentationContributionKind,
+)
 from simpleob.domain.chart_of_accounts_template import (
     ChartOfAccountsTemplate,
 )
@@ -109,6 +113,27 @@ class ProfitAppropriationPresentationService:
             position: amounts_by_code.get(code, ZERO)
             for code, position in positions.items()
         }
+        changed_positions: dict[
+            str,
+            tuple[str, BalanceSheetPresentationContributionKind],
+        ] = {
+            cls._STATUTORY_RESERVE: (
+                "Ergebnisverwendung: gesetzliche Rücklage",
+                BalanceSheetPresentationContributionKind.PROFIT_APPROPRIATION,
+            ),
+            cls._OTHER_RESERVES: (
+                "Ergebnisverwendung: andere Gewinnrücklagen",
+                BalanceSheetPresentationContributionKind.PROFIT_APPROPRIATION,
+            ),
+            cls._CARRYFORWARD: (
+                "Ergebnisverwendung: Gewinn-/Verlustvortrag",
+                BalanceSheetPresentationContributionKind.PROFIT_APPROPRIATION,
+            ),
+            cls._RESULT: (
+                "Ergebnisverwendung: Bilanzgewinn/Bilanzverlust",
+                BalanceSheetPresentationContributionKind.PROFIT_APPROPRIATION,
+            ),
+        }
         amounts[positions[cls._STATUTORY_RESERVE]] = (
             amounts_by_code.get(cls._STATUTORY_RESERVE, ZERO)
             + data.statutory_reserve_addition
@@ -127,6 +152,10 @@ class ProfitAppropriationPresentationService:
             previous_carryforward=previous_carryforward,
             data=data,
         )
+        previous_changed_amounts = {
+            code: amounts_by_code.get(code, ZERO)
+            for code in changed_positions
+        }
 
         if data.distribution:
             liability_code = _distribution_liability_position(
@@ -143,6 +172,14 @@ class ProfitAppropriationPresentationService:
             amounts[liability_position] = (
                 amounts.get(liability_position, ZERO) + data.distribution
             )
+            previous_changed_amounts[liability_code] = amounts_by_code.get(
+                liability_code,
+                ZERO,
+            )
+            changed_positions[liability_code] = (
+                "Ergebnisverwendung: Ausschüttungsverbindlichkeit",
+                BalanceSheetPresentationContributionKind.PROFIT_APPROPRIATION,
+            )
 
         _aggregate(assets, amounts)
         _aggregate(liabilities, amounts)
@@ -155,11 +192,38 @@ class ProfitAppropriationPresentationService:
             )
             for contribution in balance_sheet.account_contributions
         )
+        presentation_contributions = [
+            BalanceSheetPresentationContribution(
+                position=positions[contribution.position.code],
+                description=contribution.description,
+                amount=contribution.amount,
+                kind=contribution.kind,
+            )
+            for contribution in balance_sheet.presentation_contributions
+        ]
+        for code, (description, kind) in changed_positions.items():
+            position = positions[code]
+            contribution_amount = (
+                amounts[position] - previous_changed_amounts[code]
+            )
+            if contribution_amount != ZERO:
+                presentation_contributions.append(
+                    BalanceSheetPresentationContribution(
+                        position=position,
+                        description=description,
+                        amount=contribution_amount,
+                        kind=kind,
+                    )
+                )
         result = BalanceSheet(
             assets=assets,
             liabilities=liabilities,
             amounts=amounts,
             account_contributions=account_contributions,
+            presentation_contributions=tuple(presentation_contributions),
+            uncovered_equity_deficit_applied=(
+                balance_sheet.uncovered_equity_deficit_applied
+            ),
         )
         if not result.is_balanced():
             raise ValueError(

@@ -20,6 +20,9 @@ from simpleob.domain.balance_sheet_account_contribution import (
 from simpleob.domain.balance_sheet_presentation import (
     BalanceSheetPresentation,
 )
+from simpleob.domain.balance_sheet_presentation_contribution import (
+    BalanceSheetPresentationContribution,
+)
 from simpleob.domain.money import ZERO
 from simpleob.services.closing_result import ClosingResult
 from simpleob.services.closing_service import ClosingService
@@ -145,6 +148,9 @@ class EBilanzPreparationService:
         balance_sheet_account_contributions: list[
             BalanceSheetAccountContribution
         ] = []
+        balance_sheet_presentation_contributions: list[
+            BalanceSheetPresentationContribution
+        ] = []
 
         balance_sheet_amounts = (
             self._statement_builder.build(
@@ -156,6 +162,9 @@ class EBilanzPreparationService:
                 closing_result=closing_result,
                 result_position=result_position,
                 account_contributions=balance_sheet_account_contributions,
+                presentation_contributions=(
+                    balance_sheet_presentation_contributions
+                ),
             )
         )
 
@@ -164,6 +173,9 @@ class EBilanzPreparationService:
             liabilities=self._liabilities,
             amounts=balance_sheet_amounts,
             account_contributions=tuple(balance_sheet_account_contributions),
+            presentation_contributions=tuple(
+                balance_sheet_presentation_contributions
+            ),
         )
 
         income_statement_amounts = dict(

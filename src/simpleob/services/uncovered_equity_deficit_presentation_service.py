@@ -1,10 +1,16 @@
 """HGB-Ausweisumgliederung bei negativem Gesamteigenkapital."""
 
+from decimal import Decimal
+
 from simpleob.accounting.balance_sheet import BalanceSheet
 from simpleob.accounting.financial_statement_position import (
     FinancialStatementPosition,
 )
 from simpleob.domain.money import ZERO
+from simpleob.domain.balance_sheet_presentation_contribution import (
+    BalanceSheetPresentationContribution,
+    BalanceSheetPresentationContributionKind,
+)
 from simpleob.hgb.balance_sheet_structure import (
     NON_COVERED_EQUITY_DEFICIT_CODE,
     NON_COVERED_EQUITY_OFFSET_CODE,
@@ -75,12 +81,40 @@ class UncoveredEquityDeficitPresentationService:
             balance_sheet.amount_for(balance_sheet.liabilities) + deficit
         )
 
+        presentation_contributions = list(
+            balance_sheet.presentation_contributions
+        )
+        for position, description in (
+            (
+                asset_position,
+                "Ausweis nicht durch Eigenkapital gedeckter Fehlbetrag",
+            ),
+            (
+                offset_position,
+                "Gegenposition zum nicht durch Eigenkapital gedeckten Fehlbetrag",
+            ),
+        ):
+            contribution_amount = deficit - balance_sheet.amount_for(position)
+            if contribution_amount != ZERO:
+                presentation_contributions.append(
+                    BalanceSheetPresentationContribution(
+                        position=position,
+                        description=description,
+                        amount=contribution_amount,
+                        kind=(
+                            BalanceSheetPresentationContributionKind
+                            .UNCOVERED_EQUITY_DEFICIT
+                        ),
+                    )
+                )
+
         presented = BalanceSheet(
             assets=balance_sheet.assets,
             liabilities=balance_sheet.liabilities,
             amounts=amounts,
             uncovered_equity_deficit_applied=True,
             account_contributions=balance_sheet.account_contributions,
+            presentation_contributions=tuple(presentation_contributions),
         )
         if not presented.is_balanced():
             raise ValueError(

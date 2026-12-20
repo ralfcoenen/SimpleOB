@@ -10,6 +10,9 @@ from simpleob.domain.money import ZERO
 from simpleob.domain.balance_sheet_account_contribution import (
     BalanceSheetAccountContribution,
 )
+from simpleob.domain.balance_sheet_presentation_contribution import (
+    BalanceSheetPresentationContribution,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +22,10 @@ class BalanceSheet:
     amounts: Mapping[FinancialStatementPosition, Decimal]
     uncovered_equity_deficit_applied: bool = False
     account_contributions: tuple[BalanceSheetAccountContribution, ...] = ()
+    presentation_contributions: tuple[
+        BalanceSheetPresentationContribution,
+        ...
+    ] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.uncovered_equity_deficit_applied, bool):
@@ -34,6 +41,16 @@ class BalanceSheet:
             raise TypeError(
                 "account_contributions darf nur BalanceSheetAccountContribution "
                 "enthalten."
+            )
+        if not isinstance(self.presentation_contributions, tuple):
+            raise TypeError("presentation_contributions muss ein Tupel sein.")
+        if not all(
+            isinstance(item, BalanceSheetPresentationContribution)
+            for item in self.presentation_contributions
+        ):
+            raise TypeError(
+                "presentation_contributions darf nur "
+                "BalanceSheetPresentationContribution enthalten."
             )
         object.__setattr__(
             self,

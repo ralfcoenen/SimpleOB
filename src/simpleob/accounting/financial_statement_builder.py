@@ -9,6 +9,10 @@ from simpleob.domain.money import ZERO
 from simpleob.domain.balance_sheet_account_contribution import (
     BalanceSheetAccountContribution,
 )
+from simpleob.domain.balance_sheet_presentation_contribution import (
+    BalanceSheetPresentationContribution,
+    BalanceSheetPresentationContributionKind,
+)
 from simpleob.services.closing_result import ClosingResult
 
 
@@ -30,6 +34,9 @@ class FinancialStatementBuilder:
         closing_result: ClosingResult | None = None,
         result_position: FinancialStatementPosition | None = None,
         account_contributions: list[BalanceSheetAccountContribution] | None = None,
+        presentation_contributions: list[
+            BalanceSheetPresentationContribution
+        ] | None = None,
     ) -> dict[FinancialStatementPosition, Decimal]:
         amounts: dict[FinancialStatementPosition, Decimal] = {}
 
@@ -67,7 +74,23 @@ class FinancialStatementBuilder:
                     "wenn closing_result gesetzt ist."
                 )
 
+            previous_amount = amounts.get(result_position, ZERO)
             amounts[result_position] = closing_result.net_income
+            presentation_amount = closing_result.net_income - previous_amount
+            if (
+                presentation_contributions is not None
+                and presentation_amount != ZERO
+            ):
+                presentation_contributions.append(
+                    BalanceSheetPresentationContribution(
+                        position=result_position,
+                        description="Jahresergebnis aus GuV",
+                        amount=presentation_amount,
+                        kind=(
+                            BalanceSheetPresentationContributionKind.NET_INCOME
+                        ),
+                    )
+                )
 
         for root_position in root_positions:
             self._aggregate_position(root_position, amounts)
