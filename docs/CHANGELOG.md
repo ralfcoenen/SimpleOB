@@ -1,6 +1,33 @@
 
 # Changelog
 
+## v0.64.0
+
+### Added
+
+- Erfasst Einzelkontenbeiträge aus der bestehenden HGB-Kontenzuordnung mit
+  Kontonummer, Kontobezeichnung und zugeordnetem Betrag.
+- Dokumentiert rechnerische Ausweisbeiträge für Jahresergebnis,
+  Ergebnisverwendung und den Ausweis eines nicht durch Eigenkapital gedeckten
+  Fehlbetrags. Die Beiträge dienen der Darstellung und ersetzen keine
+  HGB-Positionsbeträge.
+- Ergänzt in der Qt-Bilanz die kontenbasierte Ansicht mit Einzelkonten und
+  rechnerischen Ausweisbeiträgen. Die HGB-Gliederung bleibt erhalten; die
+  Darstellung lässt sich zwischen kumuliert und kontenbasiert umschalten.
+- Ergänzt für den HGB-Bilanz-PDF-Export die Auswahl zwischen kumulierter und
+  kontenbasierter Darstellung. Kontozeilen werden nach Kontonummer sortiert;
+  rechnerische Beiträge sind gekennzeichnet.
+
+### Changed
+
+- Die kumulierte Bilanz bleibt die Standarddarstellung in Qt und PDF.
+  Die bisherige kumulierte PDF-Zeilendarstellung bleibt erhalten;
+  HGB-Positionsbeträge stammen weiterhin aus der Bilanzberechnung. Positionen
+  mit Betrag null bleiben in der Detailansicht sichtbar, wenn sie
+  nichtnullige Beiträge enthalten.
+- Der bisherige Aufruf des PDF-Bilanzexports ohne Darstellungsparameter bleibt
+  kompatibel und erzeugt weiterhin die kumulierte Bilanz.
+
 # V0.44.001
 
 Das Script  scripts/eric_reference_hgbm_69_multiyear_success.py
