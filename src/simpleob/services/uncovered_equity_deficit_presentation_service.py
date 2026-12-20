@@ -80,6 +80,7 @@ class UncoveredEquityDeficitPresentationService:
             liabilities=balance_sheet.liabilities,
             amounts=amounts,
             uncovered_equity_deficit_applied=True,
+            account_contributions=balance_sheet.account_contributions,
         )
         if not presented.is_balanced():
             raise ValueError(

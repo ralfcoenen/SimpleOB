@@ -14,6 +14,9 @@ from simpleob.accounting.financial_statement_position import (
 from simpleob.accounting.income_statement import IncomeStatement
 from simpleob.accounting.ledger import Ledger
 from simpleob.domain.account_type import AccountType
+from simpleob.domain.balance_sheet_account_contribution import (
+    BalanceSheetAccountContribution,
+)
 from simpleob.domain.balance_sheet_presentation import (
     BalanceSheetPresentation,
 )
@@ -139,6 +142,10 @@ class EBilanzPreparationService:
             if position.code == "HGB.266.PASSIVA.A.V"
         )
 
+        balance_sheet_account_contributions: list[
+            BalanceSheetAccountContribution
+        ] = []
+
         balance_sheet_amounts = (
             self._statement_builder.build(
                 balances=balance_sheet_balances,
@@ -148,6 +155,7 @@ class EBilanzPreparationService:
                 ),
                 closing_result=closing_result,
                 result_position=result_position,
+                account_contributions=balance_sheet_account_contributions,
             )
         )
 
@@ -155,6 +163,7 @@ class EBilanzPreparationService:
             assets=self._assets,
             liabilities=self._liabilities,
             amounts=balance_sheet_amounts,
+            account_contributions=tuple(balance_sheet_account_contributions),
         )
 
         income_statement_amounts = dict(

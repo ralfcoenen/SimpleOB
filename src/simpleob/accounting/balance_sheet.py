@@ -7,6 +7,9 @@ from simpleob.accounting.financial_statement_position import (
     FinancialStatementPosition,
 )
 from simpleob.domain.money import ZERO
+from simpleob.domain.balance_sheet_account_contribution import (
+    BalanceSheetAccountContribution,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,11 +18,22 @@ class BalanceSheet:
     liabilities: FinancialStatementPosition
     amounts: Mapping[FinancialStatementPosition, Decimal]
     uncovered_equity_deficit_applied: bool = False
+    account_contributions: tuple[BalanceSheetAccountContribution, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.uncovered_equity_deficit_applied, bool):
             raise TypeError(
                 "uncovered_equity_deficit_applied muss bool sein."
+            )
+        if not isinstance(self.account_contributions, tuple):
+            raise TypeError("account_contributions muss ein Tupel sein.")
+        if not all(
+            isinstance(item, BalanceSheetAccountContribution)
+            for item in self.account_contributions
+        ):
+            raise TypeError(
+                "account_contributions darf nur BalanceSheetAccountContribution "
+                "enthalten."
             )
         object.__setattr__(
             self,

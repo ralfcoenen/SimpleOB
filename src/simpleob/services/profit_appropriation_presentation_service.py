@@ -9,6 +9,9 @@ from simpleob.accounting.financial_statement_position import (
 from simpleob.domain.accounting_control_accounts import (
     AccountingControlAccounts,
 )
+from simpleob.domain.balance_sheet_account_contribution import (
+    BalanceSheetAccountContribution,
+)
 from simpleob.domain.chart_of_accounts_template import (
     ChartOfAccountsTemplate,
 )
@@ -143,10 +146,20 @@ class ProfitAppropriationPresentationService:
 
         _aggregate(assets, amounts)
         _aggregate(liabilities, amounts)
+        account_contributions = tuple(
+            BalanceSheetAccountContribution(
+                position=positions[contribution.position.code],
+                account_number=contribution.account_number,
+                account_description=contribution.account_description,
+                amount=contribution.amount,
+            )
+            for contribution in balance_sheet.account_contributions
+        )
         result = BalanceSheet(
             assets=assets,
             liabilities=liabilities,
             amounts=amounts,
+            account_contributions=account_contributions,
         )
         if not result.is_balanced():
             raise ValueError(

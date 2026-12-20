@@ -6,6 +6,9 @@ from simpleob.accounting.financial_statement_position import (
 )
 from simpleob.accounting.mapper import AccountMapper
 from simpleob.domain.money import ZERO
+from simpleob.domain.balance_sheet_account_contribution import (
+    BalanceSheetAccountContribution,
+)
 from simpleob.services.closing_result import ClosingResult
 
 
@@ -26,6 +29,7 @@ class FinancialStatementBuilder:
         root_positions: tuple[FinancialStatementPosition, ...] = (),
         closing_result: ClosingResult | None = None,
         result_position: FinancialStatementPosition | None = None,
+        account_contributions: list[BalanceSheetAccountContribution] | None = None,
     ) -> dict[FinancialStatementPosition, Decimal]:
         amounts: dict[FinancialStatementPosition, Decimal] = {}
 
@@ -43,6 +47,18 @@ class FinancialStatementBuilder:
                 amounts.get(position, ZERO)
                 + amount
             )
+
+            if account_contributions is not None:
+                account_contributions.append(
+                    BalanceSheetAccountContribution(
+                        position=position,
+                        account_number=balance.account_number,
+                        account_description=self._mapper.account_name_for(
+                            balance.account_number
+                        ),
+                        amount=amount,
+                    )
+                )
 
         if closing_result is not None:
             if result_position is None:

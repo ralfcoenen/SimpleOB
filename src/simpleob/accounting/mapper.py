@@ -59,6 +59,11 @@ class AccountMapper:
 
         return self._bank_account_numbers
 
+    def account_name_for(self, account_number: str) -> str:
+        """Liefert die Bezeichnung eines Kontos aus dem Kontenrahmen."""
+
+        return self._chart_of_accounts.get(account_number).name
+
     def validate_bank_account_numbers(
         self,
         account_numbers: frozenset[str],

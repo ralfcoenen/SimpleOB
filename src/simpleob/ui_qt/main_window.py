@@ -37,6 +37,9 @@ from simpleob.accounting.balance_sheet import BalanceSheet
 from simpleob.accounting.financial_statement_builder import (
     FinancialStatementBuilder,
 )
+from simpleob.domain.balance_sheet_account_contribution import (
+    BalanceSheetAccountContribution,
+)
 from simpleob.accounting.financial_statement_context import (
     create_financial_statement_context,
 )
@@ -4851,6 +4854,9 @@ class MainWindow(QMainWindow):
         )
 
         try:
+            balance_sheet_account_contributions: list[
+                BalanceSheetAccountContribution
+            ] = []
             amounts = self._financial_statement_builder.build(
                 balances=balance_sheet_balances,
                 root_positions=(
@@ -4859,6 +4865,7 @@ class MainWindow(QMainWindow):
                 ),
                 closing_result=closing_result,
                 result_position=result_position,
+                account_contributions=balance_sheet_account_contributions,
             )
         except ValueError as exc:
             message = str(exc)
@@ -4892,6 +4899,7 @@ class MainWindow(QMainWindow):
             assets=self._assets,
             liabilities=self._liabilities,
             amounts=amounts,
+            account_contributions=tuple(balance_sheet_account_contributions),
         )
 
         if self._workspace.is_closed:
