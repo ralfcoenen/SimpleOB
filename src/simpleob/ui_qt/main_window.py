@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QInputDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -96,7 +97,10 @@ from simpleob.services.closing_service import (
 )
 from simpleob.services.fiscal_year_workspace import FiscalYearWorkspace
 from simpleob.services.opening_balance_service import OpeningBalanceService
-from simpleob.services.pdf_reporting_service import PdfReportingService
+from simpleob.services.pdf_reporting_service import (
+    BalanceSheetPdfPresentation,
+    PdfReportingService,
+)
 from simpleob.services.uncovered_equity_deficit_presentation_service import (
     UncoveredEquityDeficitPresentationService,
 )
@@ -4953,6 +4957,10 @@ class MainWindow(QMainWindow):
             )
             return
 
+        presentation = self._select_balance_sheet_pdf_presentation()
+        if presentation is None:
+            return
+
         filename, _ = QFileDialog.getSaveFileName(
             self,
             "Bilanz als PDF exportieren",
@@ -4972,6 +4980,7 @@ class MainWindow(QMainWindow):
                         self._context.fiscal_year.display_name
                     ),
                     target=Path(filename),
+                    presentation=presentation,
                 )
             )
         except OSError as exc:
@@ -4988,6 +4997,30 @@ class MainWindow(QMainWindow):
             "PDF erfolgreich exportiert.\n\n"
             f"{exported_path}",
         )
+
+    def _select_balance_sheet_pdf_presentation(
+        self,
+    ) -> BalanceSheetPdfPresentation | None:
+        """Fragt die Darstellung für den HGB-Bilanz-PDF-Export ab."""
+
+        selected, accepted = QInputDialog.getItem(
+            self,
+            "Bilanzdarstellung",
+            "Darstellung für den PDF-Export:",
+            (
+                "Kumulierte Bilanz",
+                "Kontenbasierte Bilanz",
+            ),
+            0,
+            False,
+        )
+        if not accepted:
+            return None
+        if selected == "Kumulierte Bilanz":
+            return BalanceSheetPdfPresentation.CUMULATED
+        if selected == "Kontenbasierte Bilanz":
+            return BalanceSheetPdfPresentation.ACCOUNT_BASED
+        return None
 
     def _export_income_statement_pdf(self) -> None:
         """Exportiert die aktuelle GuV als PDF."""

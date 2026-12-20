@@ -1,7 +1,10 @@
 from dataclasses import replace
 from decimal import Decimal
+import re
 from pathlib import Path
 from unittest.mock import patch
+
+from reportlab.platypus import Table as ReportLabTable
 
 from simpleob.accounting.balance_sheet import BalanceSheet
 from simpleob.accounting.financial_statement_position import (
@@ -9,6 +12,14 @@ from simpleob.accounting.financial_statement_position import (
 )
 from simpleob.accounting.income_statement import IncomeStatement
 from simpleob.domain.bvv_evaluation import BvvEvaluation
+from simpleob.domain.balance_sheet_account_contribution import (
+    BalanceSheetAccountContribution,
+)
+from simpleob.domain.balance_sheet_presentation_contribution import (
+    BalanceSheetPresentationContribution,
+    BalanceSheetPresentationContributionKind,
+)
+from simpleob.domain.money import ZERO
 from simpleob.domain.profit_appropriation_annual_data import (
     ProfitAppropriationAnnualData,
 )
@@ -19,8 +30,10 @@ from simpleob.services.e_bilanz_preparation_service import (
     EBilanzPreparationResult,
 )
 from simpleob.services.pdf_reporting_service import (
+    BalanceSheetPdfPresentation,
     PdfReportingService,
 )
+from simpleob.services import pdf_reporting_service as pdf_reporting_module
 from simpleob.services.uncovered_equity_deficit_presentation_service import (
     UncoveredEquityDeficitPresentationService,
 )
@@ -71,6 +84,256 @@ def test_exports_balance_sheet_as_pdf(tmp_path) -> None:
     assert target.exists()
     assert target.stat().st_size > 0
     assert target.read_bytes().startswith(b"%PDF-")
+
+
+def test_cumulated_balance_sheet_rows_remain_unchanged() -> None:
+    bank = FinancialStatementPosition("bank", "Bankguthaben")
+    assets = FinancialStatementPosition("assets", "Aktiva", (bank,))
+    liabilities = FinancialStatementPosition("liabilities", "Passiva")
+    balance_sheet = BalanceSheet(
+        assets=assets,
+        liabilities=liabilities,
+        amounts={
+            assets: Decimal("125.00"),
+            bank: Decimal("125.00"),
+            liabilities: Decimal("125.00"),
+        },
+        account_contributions=(
+            BalanceSheetAccountContribution(
+                bank, "1800", "Bank", Decimal("125.00")
+            ),
+        ),
+    )
+    service = PdfReportingService()
+    target = Path("Bilanz.pdf")
+
+    with patch.object(service, "_build_pdf", return_value=target) as build_pdf:
+        service.export_balance_sheet(
+            balance_sheet=balance_sheet,
+            company_name="Test UG",
+            fiscal_year_name="2026",
+            target=target,
+        )
+
+    assert build_pdf.call_args.kwargs["rows"] == [
+        ["Position", "Aktiva", "Passiva"],
+        ["Aktiva", "125,00", ""],
+        ["  Bankguthaben", "125,00", ""],
+        ["Passiva", "", "125,00"],
+        ["Summe", "125,00", "125,00"],
+    ]
+
+
+def test_account_based_balance_sheet_rows_preserve_hgb_amounts_and_order():
+    bank = FinancialStatementPosition("bank", "Bankguthaben")
+    zero_position = FinancialStatementPosition("zero", "Nullposition")
+    assets = FinancialStatementPosition(
+        "assets", "Aktiva", (bank, zero_position)
+    )
+    liabilities = FinancialStatementPosition("liabilities", "Passiva")
+    balance_sheet = BalanceSheet(
+        assets=assets,
+        liabilities=liabilities,
+        amounts={
+            assets: Decimal("100.00"),
+            bank: Decimal("100.00"),
+            zero_position: Decimal("0.00"),
+            liabilities: Decimal("100.00"),
+        },
+        account_contributions=(
+            BalanceSheetAccountContribution(
+                bank, "1810", "Überziehung", Decimal("-10.00")
+            ),
+            BalanceSheetAccountContribution(
+                bank, "1600", "Kasse", Decimal("110.00")
+            ),
+            BalanceSheetAccountContribution(
+                zero_position, "9999", "Nullkonto", ZERO
+            ),
+            BalanceSheetAccountContribution(
+                zero_position, "2000", "Einlage", Decimal("25.00")
+            ),
+        ),
+        presentation_contributions=(
+            BalanceSheetPresentationContribution(
+                bank,
+                "Jahresergebnis aus GuV",
+                Decimal("5.00"),
+                BalanceSheetPresentationContributionKind.NET_INCOME,
+            ),
+            BalanceSheetPresentationContribution(
+                zero_position,
+                "Nullausweis",
+                ZERO,
+                BalanceSheetPresentationContributionKind.NET_INCOME,
+            ),
+        ),
+    )
+    service = PdfReportingService()
+    target = Path("Bilanz-kontenbasiert.pdf")
+
+    with patch.object(service, "_build_pdf", return_value=target) as build_pdf:
+        service.export_balance_sheet(
+            balance_sheet=balance_sheet,
+            company_name="Test UG",
+            fiscal_year_name="2026",
+            target=target,
+            presentation=BalanceSheetPdfPresentation.ACCOUNT_BASED,
+        )
+
+    rows = build_pdf.call_args.kwargs["rows"]
+    assert rows == [
+        ["Position", "Aktiva", "Passiva"],
+        ["Aktiva", "100,00", ""],
+        ["  Bankguthaben", "100,00", ""],
+        ["    1600 Kasse", "110,00", ""],
+        ["    1810 Überziehung", "-10,00", ""],
+        ["    [Rechnerisch] Jahresergebnis aus GuV", "5,00", ""],
+        ["  Nullposition", "0,00", ""],
+        ["    2000 Einlage", "25,00", ""],
+        ["Passiva", "", "100,00"],
+        ["Summe", "100,00", "100,00"],
+    ]
+
+
+def test_account_based_balance_sheet_pdf_spans_multiple_pages(tmp_path):
+    positions = tuple(
+        FinancialStatementPosition(f"bank-{index}", f"Bankkonto {index}")
+        for index in range(90)
+    )
+    assets = FinancialStatementPosition("assets", "Aktiva", positions)
+    liabilities = FinancialStatementPosition("liabilities", "Passiva")
+    balance_sheet = BalanceSheet(
+        assets=assets,
+        liabilities=liabilities,
+        amounts={assets: Decimal("90.00"), liabilities: Decimal("90.00")},
+        account_contributions=tuple(
+            BalanceSheetAccountContribution(
+                position,
+                f"{1800 + index}",
+                f"Bankkonto mit ausführlicher Bezeichnung {index}",
+                Decimal("1.00"),
+            )
+            for index, position in enumerate(positions)
+        ),
+    )
+    target = tmp_path / "bilanz-mehrseitig.pdf"
+
+    PdfReportingService().export_balance_sheet(
+        balance_sheet=balance_sheet,
+        company_name="Test UG",
+        fiscal_year_name="2026",
+        target=target,
+        presentation=BalanceSheetPdfPresentation.ACCOUNT_BASED,
+    )
+
+    pdf_bytes = target.read_bytes()
+    assert pdf_bytes.startswith(b"%PDF-")
+    page_counts = [int(value) for value in re.findall(rb"/Count (\d+)", pdf_bytes)]
+    assert max(page_counts) > 1
+
+
+def test_account_based_page_break_keeps_position_with_first_detail(
+    monkeypatch,
+    tmp_path,
+):
+    story = []
+
+    class CapturingDocument:
+        def __init__(self, *_args, **_kwargs):
+            self.leftMargin = 15 * 72 / 25.4
+            self.rightMargin = self.leftMargin
+            self.topMargin = 18 * 72 / 25.4
+            self.bottomMargin = self.topMargin
+            self.width = 510
+            self.height = 760
+
+        def addPageTemplates(self, _templates):
+            pass
+
+        def build(self, flowables):
+            story.extend(flowables)
+
+    monkeypatch.setattr(
+        pdf_reporting_module, "BaseDocTemplate", CapturingDocument
+    )
+    filler_positions = tuple(
+        FinancialStatementPosition(f"filler-{index}", f"Position {index}")
+        for index in range(12)
+    )
+    other_liabilities = FinancialStatementPosition(
+        "other-liabilities", "Sonstige Verbindlichkeiten"
+    )
+    assets = FinancialStatementPosition("assets", "Aktiva")
+    liabilities = FinancialStatementPosition(
+        "liabilities",
+        "Passiva",
+        (*filler_positions, other_liabilities),
+    )
+    balance_sheet = BalanceSheet(
+        assets=assets,
+        liabilities=liabilities,
+        amounts={
+            assets: Decimal("13.00"),
+            liabilities: Decimal("13.00"),
+            **{position: Decimal("1.00") for position in filler_positions},
+            other_liabilities: Decimal("1.00"),
+        },
+        account_contributions=(
+            BalanceSheetAccountContribution(
+                other_liabilities,
+                "1700",
+                "Sonstige Verbindlichkeit Lieferant",
+                Decimal("1.00"),
+            ),
+            BalanceSheetAccountContribution(
+                other_liabilities,
+                "1740",
+                "Verbindlichkeiten aus Steuern",
+                Decimal("0.00"),
+            ),
+        ),
+    )
+
+    PdfReportingService().export_balance_sheet(
+        balance_sheet=balance_sheet,
+        company_name="Test UG",
+        fiscal_year_name="2025",
+        target=tmp_path / "bilanz-seitenumbruch.pdf",
+        presentation=BalanceSheetPdfPresentation.ACCOUNT_BASED,
+    )
+
+    table = next(flowable for flowable in story if isinstance(flowable, ReportLabTable))
+    assert table.repeatRows == 1
+    assert table.splitByRow == 1
+    assert ("NOSPLIT", (0, 15), (-1, 16)) in table._nosplitCmds
+
+    width = sum(table._colWidths)
+    table.wrap(width, 10_000)
+    available_height = sum(table._rowHeights[:16])
+    page_tables = table.split(width, available_height)
+    assert len(page_tables) == 2
+
+    def label_text(cell):
+        if hasattr(cell, "getPlainText"):
+            return cell.getPlainText()
+        if isinstance(cell, (tuple, list)):
+            return "".join(label_text(part) for part in cell)
+        return str(cell)
+
+    first_page_labels = [
+        label_text(row[0]).replace("\xa0", " ")
+        for row in page_tables[0]._cellvalues
+    ]
+    second_page_labels = [
+        label_text(row[0]).replace("\xa0", " ")
+        for row in page_tables[1]._cellvalues
+    ]
+    assert "  Sonstige Verbindlichkeiten" not in first_page_labels
+    assert second_page_labels[1:3] == [
+        "  Sonstige Verbindlichkeiten",
+        "    1700 Sonstige Verbindlichkeit Lieferant",
+    ]
 
 
 def test_exports_bvv_as_pdf(tmp_path) -> None:

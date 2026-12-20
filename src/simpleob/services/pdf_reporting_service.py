@@ -3,7 +3,9 @@
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
+from enum import Enum
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -28,6 +30,12 @@ from simpleob.accounting.financial_statement_position import (
 )
 from simpleob.accounting.income_statement import IncomeStatement
 from simpleob.domain.bvv_evaluation import BvvEvaluation
+from simpleob.domain.balance_sheet_account_contribution import (
+    BalanceSheetAccountContribution,
+)
+from simpleob.domain.balance_sheet_presentation_contribution import (
+    BalanceSheetPresentationContribution,
+)
 from simpleob.domain.entry_side import EntrySide
 from simpleob.domain.money import ZERO
 from simpleob.domain.profit_appropriation_annual_data import (
@@ -52,6 +60,13 @@ from simpleob.services.uncovered_equity_deficit_presentation_service import (
 )
 
 
+class BalanceSheetPdfPresentation(str, Enum):
+    """Darstellungsart für den HGB-Bilanz-PDF-Export."""
+
+    CUMULATED = "cumulated"
+    ACCOUNT_BASED = "account_based"
+
+
 class PdfReportingService:
     """Exportiert vorhandene Buchhaltungsberichte als PDF."""
 
@@ -62,25 +77,49 @@ class PdfReportingService:
         company_name: str,
         fiscal_year_name: str,
         target: Path,
+        presentation: BalanceSheetPdfPresentation = (
+            BalanceSheetPdfPresentation.CUMULATED
+        ),
     ) -> Path:
         """Exportiert eine Bilanz."""
 
         rows: list[list[str]] = [
             ["Position", "Aktiva", "Passiva"],
         ]
+        keep_row_pairs: list[tuple[int, int]] = []
 
-        self._append_balance_sheet_rows(
-            rows=rows,
-            position=balance_sheet.assets,
-            balance_sheet=balance_sheet,
-            side="assets",
-        )
-        self._append_balance_sheet_rows(
-            rows=rows,
-            position=balance_sheet.liabilities,
-            balance_sheet=balance_sheet,
-            side="liabilities",
-        )
+        if presentation is BalanceSheetPdfPresentation.CUMULATED:
+            self._append_balance_sheet_rows(
+                rows=rows,
+                position=balance_sheet.assets,
+                balance_sheet=balance_sheet,
+                side="assets",
+            )
+            self._append_balance_sheet_rows(
+                rows=rows,
+                position=balance_sheet.liabilities,
+                balance_sheet=balance_sheet,
+                side="liabilities",
+            )
+        elif presentation is BalanceSheetPdfPresentation.ACCOUNT_BASED:
+            self._append_account_based_balance_sheet_rows(
+                rows=rows,
+                position=balance_sheet.assets,
+                balance_sheet=balance_sheet,
+                side="assets",
+                keep_row_pairs=keep_row_pairs,
+            )
+            self._append_account_based_balance_sheet_rows(
+                rows=rows,
+                position=balance_sheet.liabilities,
+                balance_sheet=balance_sheet,
+                side="liabilities",
+                keep_row_pairs=keep_row_pairs,
+            )
+        else:
+            raise ValueError(
+                f"Unbekannte Bilanz-PDF-Darstellung: {presentation!r}"
+            )
 
         rows.append(
             [
@@ -111,6 +150,10 @@ class PdfReportingService:
                 35 * mm,
                 35 * mm,
             ),
+            wrap_first_column=(
+                presentation is BalanceSheetPdfPresentation.ACCOUNT_BASED
+            ),
+            keep_row_pairs=tuple(keep_row_pairs),
         )
 
     def export_income_statement(
@@ -1336,6 +1379,8 @@ class PdfReportingService:
         landscape_page: bool = False,
         summary_lines: tuple[str, ...] = (),
         bold_last_row: bool = True,
+        wrap_first_column: bool = False,
+        keep_row_pairs: tuple[tuple[int, int], ...] = (),
     ) -> Path:
         """Schreibt einen tabellarischen Bericht als PDF."""
 
@@ -1411,61 +1456,103 @@ class PdfReportingService:
             ),
         ]
 
+        table_rows: list[list[str | Paragraph]] = rows
+        if wrap_first_column:
+            cell_style = ParagraphStyle(
+                "BalanceSheetCell",
+                parent=styles["Normal"],
+                fontName="Helvetica",
+                fontSize=8,
+                leading=9,
+            )
+            header_cell_style = ParagraphStyle(
+                "BalanceSheetHeaderCell",
+                parent=cell_style,
+                fontName="Helvetica-Bold",
+            )
+            last_row_style = ParagraphStyle(
+                "BalanceSheetLastCell",
+                parent=cell_style,
+                fontName="Helvetica-Bold",
+            )
+            table_rows = []
+            for index, row in enumerate(rows):
+                cells = list(row)
+                label = cells[0]
+                indentation = len(label) - len(label.lstrip(" "))
+                label_markup = (
+                    "&nbsp;" * indentation
+                    + escape(label[indentation:])
+                )
+                if index == 0:
+                    style = header_cell_style
+                elif bold_last_row and index == len(rows) - 1:
+                    style = last_row_style
+                else:
+                    style = cell_style
+                cells[0] = Paragraph(label_markup, style)
+                table_rows.append(cells)
+
         table = Table(
-            rows,
+            table_rows,
             colWidths=column_widths,
             repeatRows=1,
+            splitByRow=1,
             hAlign="LEFT",
         )
 
-        table.setStyle(
-            TableStyle(
-                [
-                    (
-                        "BACKGROUND",
-                        (0, 0),
-                        (-1, 0),
-                        colors.lightgrey,
-                    ),
-                    (
-                        "FONTNAME",
-                        (0, 0),
-                        (-1, 0),
-                        "Helvetica-Bold",
-                    ),
-                    (
-                        "GRID",
-                        (0, 0),
-                        (-1, -1),
-                        0.25,
-                        colors.grey,
-                    ),
-                    (
-                        "VALIGN",
-                        (0, 0),
-                        (-1, -1),
-                        "TOP",
-                    ),
-                    (
-                        "ALIGN",
-                        (1, 1),
-                        (-1, -1),
-                        "RIGHT",
-                    ),
-                    (
-                        "FONTSIZE",
-                        (0, 0),
-                        (-1, -1),
-                        8,
-                    ),
-                    (
-                        "BOTTOMPADDING",
-                        (0, 0),
-                        (-1, 0),
-                        5,
-                    ),
-                ]
+        table_style = [
+            (
+                "BACKGROUND",
+                (0, 0),
+                (-1, 0),
+                colors.lightgrey,
+            ),
+            (
+                "FONTNAME",
+                (0, 0),
+                (-1, 0),
+                "Helvetica-Bold",
+            ),
+            (
+                "GRID",
+                (0, 0),
+                (-1, -1),
+                0.25,
+                colors.grey,
+            ),
+            (
+                "VALIGN",
+                (0, 0),
+                (-1, -1),
+                "TOP",
+            ),
+            (
+                "ALIGN",
+                (1, 1),
+                (-1, -1),
+                "RIGHT",
+            ),
+            (
+                "FONTSIZE",
+                (0, 0),
+                (-1, -1),
+                8,
+            ),
+            (
+                "BOTTOMPADDING",
+                (0, 0),
+                (-1, 0),
+                5,
+            ),
+        ]
+        if wrap_first_column:
+            table_style.extend(
+                ("NOSPLIT", (0, first_row), (-1, last_row))
+                for first_row, last_row in keep_row_pairs
             )
+        table.setStyle(
+            TableStyle(table_style)
         )
 
         if bold_last_row:
@@ -1560,6 +1647,160 @@ class PdfReportingService:
                 side=side,
                 depth=depth + 1,
             )
+
+    def _append_account_based_balance_sheet_rows(
+        self,
+        *,
+        rows: list[list[str]],
+        position: FinancialStatementPosition,
+        balance_sheet: BalanceSheet,
+        side: str,
+        keep_row_pairs: list[tuple[int, int]],
+        depth: int = 0,
+    ) -> None:
+        """Fügt HGB-Positionen und zugehörige Beiträge hinzu."""
+
+        account_contributions_by_code: dict[
+            str, list[BalanceSheetAccountContribution]
+        ] = {}
+        for contribution in balance_sheet.account_contributions:
+            account_contributions_by_code.setdefault(
+                contribution.position.code, []
+            ).append(contribution)
+
+        presentation_contributions_by_code: dict[
+            str, list[BalanceSheetPresentationContribution]
+        ] = {}
+        for contribution in balance_sheet.presentation_contributions:
+            presentation_contributions_by_code.setdefault(
+                contribution.position.code, []
+            ).append(contribution)
+
+        self._append_account_based_position_rows(
+            rows=rows,
+            position=position,
+            balance_sheet=balance_sheet,
+            side=side,
+            account_contributions_by_code=account_contributions_by_code,
+            presentation_contributions_by_code=(
+                presentation_contributions_by_code
+            ),
+            keep_row_pairs=keep_row_pairs,
+            depth=depth,
+        )
+
+    def _append_account_based_position_rows(
+        self,
+        *,
+        rows: list[list[str]],
+        position: FinancialStatementPosition,
+        balance_sheet: BalanceSheet,
+        side: str,
+        account_contributions_by_code: dict[
+            str, list[BalanceSheetAccountContribution]
+        ],
+        presentation_contributions_by_code: dict[
+            str, list[BalanceSheetPresentationContribution]
+        ],
+        keep_row_pairs: list[tuple[int, int]],
+        depth: int,
+    ) -> None:
+        if (
+            not balance_sheet.has_nonzero_amount_in_subtree(position)
+            and not self._has_nonzero_contribution_in_subtree(
+                position,
+                account_contributions_by_code,
+                presentation_contributions_by_code,
+            )
+        ):
+            return
+
+        amount = balance_sheet.amount_for(position)
+        label = f"{'  ' * depth}{position.name}"
+        if side == "assets":
+            rows.append([label, self._format_amount(amount), ""])
+        else:
+            rows.append([label, "", self._format_amount(amount)])
+        position_row_index = len(rows) - 1
+
+        contribution_indent = "  " * (depth + 1)
+        for contribution in sorted(
+            account_contributions_by_code.get(position.code, ()),
+            key=lambda item: item.account_number,
+        ):
+            if contribution.amount == ZERO:
+                continue
+            label = (
+                f"{contribution_indent}{contribution.account_number} "
+                f"{contribution.account_description}"
+            )
+            amount_text = self._format_amount(contribution.amount)
+            assets_amount = amount_text if side == "assets" else ""
+            liabilities_amount = amount_text if side == "liabilities" else ""
+            rows.append([label, assets_amount, liabilities_amount])
+
+        for contribution in presentation_contributions_by_code.get(
+            position.code, ()
+        ):
+            if contribution.amount == ZERO:
+                continue
+            label = (
+                f"{contribution_indent}[Rechnerisch] "
+                f"{contribution.description}"
+            )
+            amount_text = self._format_amount(contribution.amount)
+            assets_amount = amount_text if side == "assets" else ""
+            liabilities_amount = amount_text if side == "liabilities" else ""
+            rows.append([label, assets_amount, liabilities_amount])
+
+        if len(rows) > position_row_index + 1:
+            keep_row_pairs.append((position_row_index, position_row_index + 1))
+
+        for child in position.children:
+            self._append_account_based_position_rows(
+                rows=rows,
+                position=child,
+                balance_sheet=balance_sheet,
+                side=side,
+                account_contributions_by_code=account_contributions_by_code,
+                presentation_contributions_by_code=(
+                    presentation_contributions_by_code
+                ),
+                keep_row_pairs=keep_row_pairs,
+                depth=depth + 1,
+            )
+
+    @classmethod
+    def _has_nonzero_contribution_in_subtree(
+        cls,
+        position: FinancialStatementPosition,
+        account_contributions_by_code: dict[
+            str, list[BalanceSheetAccountContribution]
+        ],
+        presentation_contributions_by_code: dict[
+            str, list[BalanceSheetPresentationContribution]
+        ],
+    ) -> bool:
+        if any(
+            contribution.amount != ZERO
+            for contribution in account_contributions_by_code.get(
+                position.code, ()
+            )
+        ) or any(
+            contribution.amount != ZERO
+            for contribution in presentation_contributions_by_code.get(
+                position.code, ()
+            )
+        ):
+            return True
+        return any(
+            cls._has_nonzero_contribution_in_subtree(
+                child,
+                account_contributions_by_code,
+                presentation_contributions_by_code,
+            )
+            for child in position.children
+        )
 
     def _append_statement_rows(
         self,
